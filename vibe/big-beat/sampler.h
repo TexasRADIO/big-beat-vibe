@@ -6,8 +6,12 @@
 #include "../../vendor/x0x/fastmath.h"
 enum { SMP_MAX = 96000 };
 static int16_t smp[BB_SOUNDS][SMP_MAX];
-static volatile uint32_t smp_len[BB_SOUNDS], smp_rate[BB_SOUNDS];     /* written by the audio flow (and at start, before it runs) */
-static volatile uint8_t rec_done, rec_live;         /* the audio flow's: done = 1 + the sound just finished, until the panel has kept it; live = 1 + the sound being recorded */
+static _Atomic uint32_t smp_len[BB_SOUNDS], smp_rate[BB_SOUNDS];     /* written by the audio flow (and at start, before it runs) */
+/* Audio alone publishes slot generations. Odd while replacing PCM, even once
+ * stable. The panel keeps one acknowledgement per sound, never a global gate. */
+static _Atomic uint32_t smp_version[BB_SOUNDS];
+static uint32_t smp_saved[BB_SOUNDS];
+static _Atomic uint8_t rec_live;      /* 1 + the sound being recorded */
 static uint32_t rec_at; static int rec_on, rec_heard; static unsigned rec_slot;      /* the audio flow's alone: the slot is fixed when a recording starts */
 typedef struct { float at, step, gain, fall, level; uint8_t on; } smp_voice;
 static smp_voice smp_v[BB_SOUNDS];
@@ -16,22 +20,32 @@ static float bus_dry[256], bus_delay[256], bus_spring[256], bus_phase[256];
 static void smp_finish(void)
 {
     unsigned s = rec_slot;
-    for (unsigned i = 0; i < 256 && i < rec_at; i++) smp[s][rec_at - 1 - i] = (int16_t)(smp[s][rec_at - 1 - i] * (int)i / 256);   /* no click at the end */
-    smp_rate[s] = rate; smp_len[s] = rec_at; rec_on = 0; rec_live = 0;
-    if (rec_at) rec_done = (uint8_t)(s + 1);
+    if (rec_at) {
+        for (unsigned i = 0; i < 256 && i < rec_at; i++) {
+            int16_t *p = &smp[s][rec_at - 1 - i];
+            int x = __atomic_load_n(p, __ATOMIC_RELAXED);
+            __atomic_store_n(p, (int16_t)(x * (int)i / 256), __ATOMIC_RELAXED);
+        }
+        smp_rate[s] = rate; smp_len[s] = rec_at;
+        smp_version[s]++;
+    }
+    rec_on = 0; rec_live = 0;
 }
-/* the audio flow, in the order the panel asked: REC pressed on a sound, REC let go. A recording that filled its two
- * seconds has ended and stays ended while REC is still held; none starts while the last one waits to be kept. */
+/* Keep the previous recording until the new take actually crosses threshold. */
 static void smp_ask(unsigned sound, int start)
 {
-    if (start) { if (!rec_on && !rec_done && sound < BB_SOUNDS) { rec_slot = sound; rec_on = 1; rec_heard = 0; rec_at = 0; smp_len[sound] = 0; smp_v[sound].on = 0; rec_live = (uint8_t)(sound + 1); } }
-    else if (rec_on) smp_finish();
+    if (!start) { if (rec_on) smp_finish(); return; }
+    if (rec_on || sound >= BB_SOUNDS) return;
+    rec_slot = sound; rec_on = 1; rec_heard = 0; rec_at = 0;
+    rec_live = (uint8_t)(sound + 1);
 }
 static void smp_clear(unsigned sound)
 {
     if (sound >= BB_SOUNDS) return;
     if (rec_on && rec_slot == sound) { rec_on = 0; rec_live = 0; }
+    if (!(smp_version[sound] & 1u)) smp_version[sound]++;
     smp_len[sound] = 0; smp_v[sound].on = 0;
+    smp_version[sound]++;
 }
 /* the audio flow: these frames of the input, kept if a recording is on */
 static void smp_record(const float *in, unsigned frames)
@@ -40,8 +54,11 @@ static void smp_record(const float *in, unsigned frames)
     if (!rec_on) return;
     for (unsigned i = 0; in && i < frames && rec_at < SMP_MAX; i++) {
         float x = in[i];
-        if (!rec_heard && (x > 0.02f || x < -0.02f)) rec_heard = 1;       /* the silence before the sound is left out */
-        if (rec_heard) smp[s][rec_at++] = (int16_t)((x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x) * 32767.0f);
+        if (!rec_heard && (x > 0.02f || x < -0.02f)) {
+            rec_heard = 1; smp_version[s]++; smp_len[s] = 0; smp_v[s].on = 0;
+        }
+        if (rec_heard) __atomic_store_n(&smp[s][rec_at++],
+            (int16_t)((x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x) * 32767.0f), __ATOMIC_RELAXED);
     }
     if (rec_at >= SMP_MAX) smp_finish();
 }
@@ -82,16 +99,36 @@ static void smp_render(const bb_inst *m, const float *in, unsigned frames)
 /* the control flow: a finished recording is kept by the host; at start they are read back */
 static char smp_name[8] = "smp-00";
 static const char *smp_file(unsigned s) { smp_name[4] = (char)('0' + s / 10u); smp_name[5] = (char)('0' + s % 10u); return smp_name; }
-static void smp_keep(void)
+/* Read one stable generation. A concurrent retake or failed write stays pending. */
+static void smp_keep(int saving)
 {
-    unsigned s = rec_done;
-    if (!s) return;
-    s--;
-    static uint8_t file[8 + SMP_MAX * 2]; uint32_t len = smp_len[s], r = smp_rate[s];
-    if (len > SMP_MAX) len = SMP_MAX;
-    memcpy(file, &len, 4); memcpy(file + 4, &r, 4); memcpy(file + 8, smp[s], len * 2u);
-    vibe_store_write(smp_file(s), file, (int)(8u + len * 2u));
-    rec_done = 0;                                           /* only now may the audio flow record again */
+    /* One immediate retry, then leave a persistent failure for explicit SAVE
+     * or the next take. Do not hammer a full host store at display rate. */
+    static uint32_t failed[BB_SOUNDS];
+    static uint8_t attempts[BB_SOUNDS];
+    static uint8_t file[8 + SMP_MAX * 2];
+    for (unsigned s = 0; s < BB_SOUNDS; s++) {
+        uint32_t v = smp_version[s];
+        if ((v & 1u) || v == smp_saved[s]) continue;
+        if (failed[s] != v) { failed[s] = v; attempts[s] = 0; }
+        if (!saving && attempts[s] >= 2) continue;
+        uint32_t len = smp_len[s];
+        if (len > SMP_MAX) continue;
+        uint32_t r = smp_rate[s];
+        memcpy(file, &len, 4); memcpy(file + 4, &r, 4);
+        for (unsigned i = 0; i < len; i++) {
+            int16_t x = __atomic_load_n(&smp[s][i], __ATOMIC_RELAXED);
+            memcpy(file + 8 + 2 * i, &x, 2);
+        }
+        VIBE_ACQUIRE();
+        if (smp_version[s] != v) continue;
+        if (!len) vibe_store_delete(smp_file(s));
+        else if (vibe_store_write(smp_file(s), file, (int)(8u + len * 2u)) != 0) {
+            if (attempts[s] < 2) attempts[s]++;
+            continue;
+        }
+        smp_saved[s] = v;
+    }
 }
 static void smp_load(void)
 {

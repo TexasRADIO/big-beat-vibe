@@ -101,9 +101,18 @@ static void answer(const ask *q)
     case Q_SAMPLE: smp_ask((unsigned)q->a, q->b); break;
     case Q_PAD: {                                            /* a pad of a grid of any size: sound q->a & 15, step of the pattern q->a >> 4 */
         unsigned pad = bb_sound_pad((unsigned)q->a & 15u), step = (unsigned)q->a >> 4; uint8_t bar = m->bar;
-        if (step >= m->bars * 16u) break;
+        if (step >= m->bars * 16u || (!q->b && pad != m->selected)) break;
         if (pad != m->selected) bb_inst_select(m, pad);
-        m->bar = (uint8_t)(step / 16u); step_key(m, white_key[step & 15u], q->b); m->bar = bar; break; }
+        m->bar = (uint8_t)(step / 16u);
+        step_key(m, white_key[step & 15u], q->b != 0);
+        m->bar = bar;
+        if (q->b && m->held == step) {
+            bb_lane *lane = &m->pattern.lane[pad];
+            /* A new hit owns its velocity. Touching an existing one never rewrites it. */
+            if (!m->held_was_on) bb_lane_set_velocity(lane, step, (unsigned)q->b);
+            if (!m->running) bb_inst_hear_step(m, pad, step);
+        }
+        break; }
     case Q_STEP_OFF: {                                       /* SEQ without pads, B turned left: the step off, whatever it was */
         unsigned pad = bb_sound_pad((unsigned)q->a);
         if (pad != m->selected) bb_inst_select(m, pad);
@@ -144,7 +153,7 @@ static void page_tell(void)
 
 /* ---- the control flow's own ---- */
 enum { PADS_STEPS, PADS_SOUNDS, PADS_PATTERNS, PADS_MUTES, PAD_MODES };
-static int shift, help, start = 1, pad_mode, b_kind, cursor, fx_in, rec_held, pick;
+static int shift, help, start = 1, pad_mode, b_kind, cursor, fx_in, rec_held, pick, touch_bound;
 static vibe_device_info panel; static uint8_t pad_bound[VIBE_PADS_MAX][2];   /* what each held pad was when it went down: 1 + sound, step */   /* start: the start page; cursor: SEQ's step without pads */
 static float turned[VE_COUNT];                              /* parts of a detent not yet a whole click */
 static int clicks(int encoder, float by)
@@ -156,12 +165,16 @@ static int sound_now(void) { int s = bb_pad_sound(machine.selected); return s < 
 
 /* Which step of which sound a pad is, on a grid of any shape (vibe_device): 4 x 4 the chosen sound's bar in view;
  * 8 x 8 its four bars; 16 wide eight sounds a bar; 8 x 16 two sounds, four bars each. 0: that pad is nothing now. */
+static int grid_top;   /* scrolling follows selection only when it leaves the visible bank */
 static int pad_place(int id, int *sound, int *step)
 {
     int cols = panel.pad_cols ? panel.pad_cols : 4, rows = panel.pad_rows ? panel.pad_rows : 4, r = id / cols, c = id % cols, now = sound_now();
     if (id < 0 || r >= rows) return 0;
-    if (cols >= 16) { int top = now < rows ? 0 : now - rows + 1; *sound = top + r; *step = machine.bar * 16 + c; if (c >= 16) return 0; }
-    else if (cols == 8 && rows >= 16) { *sound = now + r / 8; *step = (r % 8) * 8 + c; }
+    int span = cols >= 16 ? rows : cols == 8 && rows >= 16 ? 2 : 1;
+    if (now < grid_top) grid_top = now;
+    if (now >= grid_top + span) grid_top = now - span + 1;
+    if (cols >= 16) { *sound = grid_top + r; *step = machine.bar * 16 + c; if (c >= 16) return 0; }
+    else if (cols == 8 && rows >= 16) { *sound = grid_top + r / 8; *step = (r % 8) * 8 + c; }
     else if (cols == 8 && rows == 8) { *sound = now; *step = id; }
     else { if (id >= 16) return 0; *sound = now; *step = machine.bar * 16 + id; }
     return *sound < (int)BB_SOUNDS && *step < machine.bars * 16;
@@ -169,6 +182,8 @@ static int pad_place(int id, int *sound, int *step)
 
 void vibe_on_init(float sample_rate)
 {
+    grid_top = 0;
+    for (int i = 0; i < VIBE_PADS_MAX; i++) pad_bound[i][0] = 0;
     rate = (uint32_t)(sample_rate + 0.5f); frames_run = 0;
     for (unsigned k = 0; k < BB_KEYS; k++) {
         int w = bb_key_white(k), b = bb_key_black(k);
@@ -203,22 +218,32 @@ static void soft_key(int f)                                  /* F1-F6, by key or
     else if (f < PAD_MODES) pad_mode = f;
 }
 /* the grid on the start page: eleven lanes of sixteen steps */
-enum { GRID_X = 62, GRID_Y = 72, STEP_W = 26, LANE_H = 13 };
+enum { GRID_X = 62, GRID_Y = 72, STEP_W = 26, LANE_H = 13, BIG_X = 12, BIG_Y = 95, BIG_W = 57, BIG_H = 59 };
 
 void vibe_on_event(const vibe_event *e)
 {
-    { int id; if (vf_event(e, &id) != VF_NO) return; }      /* FOCUS took it: DATA walks the tabs, the four values and the soft keys */
+    { int id, r = vf_event(e, &id);
+      if (r == VF_PRESS && id >= 100 && id < 116) put(Q_STEP, sound_now(), id - 100);   /* FOCUS on one of SEQ's sixteen steps */
+      if (r != VF_NO) return; }      /* FOCUS took it: DATA walks the tabs, the four values and the soft keys */
     switch (e->type) {
     case VIBE_EV_PAD:
-        if (e->id >= VIBE_PADS_MAX) break;
-        if (pad_mode == PADS_STEPS) {                        /* what a pad is stays what it was when it went down */
-            int sound, step;
-            if (e->down) { if (!pad_place(e->id, &sound, &step)) break; pad_bound[e->id][0] = (uint8_t)(sound + 1); pad_bound[e->id][1] = (uint8_t)step; }
-            else if (!pad_bound[e->id][0]) break;
-            put(Q_PAD, (pad_bound[e->id][0] - 1) | pad_bound[e->id][1] << 4, e->down);
-            if (!e->down) pad_bound[e->id][0] = 0;
+        if (e->id >= VIBE_PADS_MAX || (e->id >= 16 && e->id >= panel.pads)) break;
+        if (!e->down) {                                     /* release in the original mode and bank */
+            if (pad_bound[e->id][0]) {
+                put(Q_PAD, (pad_bound[e->id][0] - 1) | pad_bound[e->id][1] << 4, 0);
+                pad_bound[e->id][0] = 0;
+            }
+            break;
         }
-        else if (!e->down) break;
+        if (pad_bound[e->id][0]) break;
+        if (pad_mode == PADS_STEPS) {
+            int sound, step;
+            if (!pad_place(e->id, &sound, &step)) break;
+            int v = e->value > 0 ? (e->value >= 1 ? 127 : (int)(e->value * 127.0f + 0.5f)) : 100;
+            pad_bound[e->id][0] = (uint8_t)(sound + 1);
+            pad_bound[e->id][1] = (uint8_t)step;
+            put(Q_PAD, sound | step << 4, v ? v : 1);
+        }
         else if (pad_mode == PADS_SOUNDS) { if (e->id < BB_SOUNDS) { int v = (int)(e->value * 127.0f + 0.5f); put(Q_SELECT, e->id, 0); put(Q_HEAR, e->id, v < 1 ? 100 : v > 127 ? 127 : v); } }
         else if (pad_mode == PADS_PATTERNS) { if (e->id < 16) { pick = e->id; put(Q_PATTERN, e->id, 0); } }
         else if (e->id < BB_SOUNDS) put(Q_MUTE, e->id, 0);
@@ -256,7 +281,7 @@ void vibe_on_event(const vibe_event *e)
     case VIBE_EV_BUTTON:
         if (e->id == VB_SHIFT) { shift = e->down; break; }
         if (e->id == VB_REC && fx_in && !start && machine.page == BB_PAGE_FX) {      /* on the input page REC samples the input into the chosen sound */
-            if (e->down && shift) { put(Q_UNSAMPLE, sound_now(), 0); vibe_store_delete(smp_file((unsigned)sound_now())); }
+            if (e->down && shift) put(Q_UNSAMPLE, sound_now(), 0);
             else if (e->down) { if (!in_asked) { in_asked = 1; vibe_request(VIBE_REQ_AUDIO_INPUT); } rec_held = 1; put(Q_SAMPLE, sound_now(), 1); }
             else if (rec_held) { rec_held = 0; put(Q_SAMPLE, 0, 0); }
             break;
@@ -279,7 +304,7 @@ void vibe_on_event(const vibe_event *e)
     case VIBE_EV_SAVE: { unsigned n;                         /* the host keeps its project now; no block runs while this is sent */
         pack_len = 0; pack_ask = 0; n = bb_store_pack(&machine, ++kept_count, kept, sizeof kept);
         if (n) vibe_store_write("set", kept, (int)n);
-        smp_keep();
+        smp_keep(1);
         kept_sum = seen_sum = bb_store_sum(&machine); break; }
     case VIBE_EV_EDITOR_DATA: {
         const uint8_t *b = vibe_editor_data(); int n = (int)e->value;
@@ -297,9 +322,14 @@ void vibe_on_event(const vibe_event *e)
         break;
     case VIBE_EV_TOUCH: {
         int x = VIBE_TOUCH_X(e), y = VIBE_TOUCH_Y(e);
-        if (e->id != VIBE_TOUCH_DOWN || help) break;
+        if (help) break;
+        if (e->id == VIBE_TOUCH_UP) { if (touch_bound) { put(Q_PAD, touch_bound - 1, 0); touch_bound = 0; } break; }   /* let go anywhere: the step it began on */
+        if (e->id != VIBE_TOUCH_DOWN) break;
         if (y >= 40 && y < 68) { open_page(x * 6 / 480 > 5 ? 5 : x * 6 / 480); break; }   /* the tab row */
-        if (y >= GRID_Y && y < GRID_Y + LANE_H * (int)BB_SOUNDS && (start || machine.page == BB_PAGE_SEQ)) {
+        if (!start && machine.page == BB_PAGE_SEQ) {         /* SEQ's two rows of eight: a press is the pad's, held for its values */
+            int c = (x - BIG_X) / BIG_W, r = (y - BIG_Y) / BIG_H;
+            if (x >= BIG_X && y >= BIG_Y && c < 8 && r < 2 && !touch_bound) { int step = machine.bar * 16 + r * 8 + c; cursor = r * 8 + c; touch_bound = 1 + (sound_now() | step << 4); put(Q_PAD, touch_bound - 1, 100); }
+        } else if (y >= GRID_Y && y < GRID_Y + LANE_H * (int)BB_SOUNDS && start) {
             int sound = (y - GRID_Y) / LANE_H, s = (x - GRID_X) / STEP_W;
             if (x < GRID_X) put(Q_SELECT, sound, 0);
             else if (s >= 0 && s < 16) put(Q_STEP, sound, s);
@@ -393,8 +423,8 @@ static void steps_row(const bb_inst *m, unsigned lane, int x, int y, int w, int 
 void vibe_on_draw(uint16_t *fb)
 {
     const bb_inst *m = &machine; char buf[24];
-    int k_now = -1, grid = (start && m->page != BB_PAGE_GLO && m->page != BB_PAGE_EDIT) || m->page == BB_PAGE_SEQ;
-    params_tell(); keep(); keep_write(); page_tell(); smp_keep();
+    int k_now = -1, big = !start && m->page == BB_PAGE_SEQ, grid = start && m->page != BB_PAGE_GLO && m->page != BB_PAGE_EDIT;
+    params_tell(); keep(); keep_write(); page_tell(); smp_keep(0);
     if (!bb_inst_pattern_cued(m) && asked == answered) pick = (int)bb_inst_pattern_now(m);
     vg_clear(PAPER);
     if (help) { vg_controls("THE BIG BEAT", HELP, sizeof HELP / sizeof HELP[0] / 2); return; }
@@ -430,7 +460,22 @@ void vibe_on_draw(uint16_t *fb)
             vg_text(short_name(bb_engine_at(m->pad[lane].engine)->name, buf, 8), 4, y - 2, VG_SMALL, m->pattern.lane[lane].mute ? 0xB9B5A8 : smp_len[sound] ? PINK : chosen ? INK : GREY, VG_LEFT);
             steps_row(m, lane, GRID_X, y, STEP_W - 4, LANE_H - 3, 4, now, chosen);
         }
-        if (!start) vg_frame(GRID_X + cursor * STEP_W - 2, GRID_Y + sound_now() * LANE_H - 2, STEP_W, LANE_H + 1, 2, INK);
+    } else if (big) {                                       /* SEQ: the chosen sound's bar as two rows of eight, a finger wide (Codex's study, 25 December) */
+        const bb_lane *ln = &m->pattern.lane[m->selected];
+        vg_text(eng->name, 12, 72, VG_MED, INK, VG_LEFT);
+        if (m->held != BB_NONE) { char t[12] = "STEP "; vg_itoa((int)(m->held % 16u) + 1, t + 5); vg_text(t, 468, 72, VG_MED, PINK, VG_RIGHT); }
+        else { char t[12] = "BAR "; vg_itoa(m->bar + 1, t + 4); vg_text(t, 468, 72, VG_MED, GREY, VG_RIGHT); }
+        for (int i = 0; i < 16; i++) {
+            unsigned at = m->bar * 16u + (unsigned)i; const bb_step *st = &ln->step[at];
+            int x = BIG_X + (i % 8) * BIG_W + 3, y = BIG_Y + (i / 8) * BIG_H + 3, w = BIG_W - 6, h = BIG_H - 6, on = st->flags & BB_STEP_ON;
+            vg_round(x, y, w, h, 7, !on ? (i % 4 == 0 ? 0xCFCABB : 0xDDD8CA) : ln->mute ? 0xB9B5A8 : st->flags & BB_STEP_ACCENT ? INK : BLUE);
+            if (on && st->flags & BB_STEP_FLAM) vg_rect(x + 5, y + 5, 5, h - 10, PAPER);
+            vg_text(vg_itoa(i + 1, buf), x + w / 2, y + h / 2 - 8, VG_SMALL, on ? PAPER : GREY, VG_CENTER);
+            if (m->held == at) vg_frame(x - 2, y - 2, w + 4, h + 4, 3, PINK);
+            else if (cursor == i) vg_frame(x - 2, y - 2, w + 4, h + 4, 2, INK);
+            if (now == at) vg_rect(x + 6, y + h - 7, w - 12, 3, RED);
+            vf_button(100 + i, x, y, w, h);
+        }
     } else {                                                /* a page about the chosen sound */
         int w = name_width(eng->name);                      /* the name in Will's lettering, centred, at his size; else plain */
         if (w > 0 && w <= 470) name_draw(fb, eng->name, (480 - w) / 2, 72, INK);
@@ -447,7 +492,7 @@ void vibe_on_draw(uint16_t *fb)
                 vg_rect(12, 150, 456, 40, SHADE);
                 for (unsigned x = 0; x < 456u; x++) {
                     int top = 0; unsigned from = (unsigned)((uint64_t)x * len / 456u), to = (unsigned)((uint64_t)(x + 1u) * len / 456u);
-                    for (unsigned i = from; i < to; i += 1u + (to - from) / 24u) { int v = smp[sn][i]; if (v < 0) v = -v; if (v > top) top = v; }
+                    for (unsigned i = from; i < to; i += 1u + (to - from) / 24u) { int v = __atomic_load_n(&smp[sn][i], __ATOMIC_RELAXED); if (v < 0) v = -v; if (v > top) top = v; }
                     top = top * 19 / 32768; vg_rect(12 + (int)x, 170 - top, 1, top * 2 + 1, PINK);
                 }
                 vg_text("SHIFT + REC: BACK TO THE DRUM", 468, 194, VG_SMALL, GREY, VG_RIGHT);
