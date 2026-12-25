@@ -1,1 +1,1 @@
-{"name": "THE BIG BEAT", "version": "0.1", "author": "Texas Radio", "description": "A synthesis-only drum machine: eleven sounds, 375 drum engines, a four-bar sequencer with ratchets, flams, slides, fills and scales", "license": "GPL-3.0-only"}
+{"name": "THE BIG BEAT", "version": "0.1", "author": "Texas Radio", "description": "A drum machine with live sampling and Stage control: eleven sounds, 375 drum engines, a four-bar sequencer with ratchets, flams, slides, fills and scales", "stage": {"w": 1280, "h": 720}, "license": "GPL-3.0-only"}

@@ -5,6 +5,7 @@
  * The FM-1's instrument is synthesis only and knows nothing of this: it lives beside it. Included by main.c only. */
 #include "../../vendor/x0x/fastmath.h"
 enum { SMP_MAX = 96000 };
+static _Atomic unsigned trim_lo[BB_SOUNDS], trim_hi[BB_SOUNDS];
 static int16_t smp[BB_SOUNDS][SMP_MAX];
 static _Atomic uint32_t smp_len[BB_SOUNDS], smp_rate[BB_SOUNDS];     /* written by the audio flow (and at start, before it runs) */
 /* Audio alone publishes slot generations. Odd while replacing PCM, even once
@@ -26,7 +27,7 @@ static void smp_finish(void)
             int x = __atomic_load_n(p, __ATOMIC_RELAXED);
             __atomic_store_n(p, (int16_t)(x * (int)i / 256), __ATOMIC_RELAXED);
         }
-        smp_rate[s] = rate; smp_len[s] = rec_at;
+        trim_lo[s] = trim_hi[s] = 0; smp_rate[s] = rate; smp_len[s] = rec_at;
         smp_version[s]++;
     }
     rec_on = 0; rec_live = 0;
@@ -62,6 +63,26 @@ static void smp_record(const float *in, unsigned frames)
     }
     if (rec_at >= SMP_MAX) smp_finish();
 }
+/* The panel prepares four pairs per turn. Only publish finished entries.
+ * A hit before preparation uses the same formula immediately. */
+static float smp_ratio[128], smp_decay[128];
+static _Atomic unsigned smp_prepared;
+static float pitch_ratio(unsigned pitch)
+{
+    return fm_powf(2.0f, ((float)pitch - 64.0f) * (3.0f / 16.0f / 12.0f));
+}
+static float decay_factor(unsigned decay)
+{
+    return decay >= 120u ? 1.0f : 1.0f - 1.0f / (0.02f * fm_powf(200.0f, (float)decay * (1.0f / 120.0f)) * (float)rate);
+}
+static void smp_prepare(void)
+{
+    unsigned i = smp_prepared;
+    if (i >= 128) return;
+    unsigned stop = i + 4;
+    for (; i < stop; i++) { smp_ratio[i] = pitch_ratio(i); smp_decay[i] = decay_factor(i); }
+    smp_prepared = i;
+}
 /* a hit on a sampled sound: 1 if the sampler took it */
 static int smp_hit(const bb_inst *m, const bb_hit *h)
 {
@@ -69,10 +90,12 @@ static int smp_hit(const bb_inst *m, const bb_hit *h)
     if (s < 0 || !smp_len[s] || (rec_on && rec_slot == (unsigned)s)) return 0;
     smp_voice *v = &smp_v[s]; const bb_pad *p = &m->pad[h->lane];
     unsigned vel = bb_inst_hit_velocity(m, h), decay = bb_inst_hit_param(m, h, BB_PARAM_DECAY);
-    v->at = 0.0f; v->on = 1; v->level = 1.0f;
-    v->step = fm_powf(2.0f, ((float)bb_inst_hit_pitch(m, h) - 64.0f) * (3.0f / 16.0f / 12.0f)) * (float)smp_rate[s] / (float)rate;
+    v->at = (float)(trim_lo[s] * smp_len[s] / 1024u); v->on = 1; v->level = 1.0f;
+    unsigned pitch = bb_inst_hit_pitch(m,h), ready = smp_prepared;
+    float ratio = pitch < ready ? smp_ratio[pitch] : pitch_ratio(pitch);
+    v->step = ratio * (float)smp_rate[s] / (float)rate;
     v->gain = (float)vel * (1.0f / 127.0f) * (float)p->volume * (1.0f / 100.0f);
-    v->fall = decay >= 120u ? 1.0f : 1.0f - 1.0f / (0.02f * fm_powf(200.0f, (float)decay * (1.0f / 120.0f)) * (float)rate);
+    v->fall = decay < ready ? smp_decay[decay] : decay_factor(decay);
     return 1;
 }
 /* these frames of every sampled sound that is ringing, and of the live input, onto the four buses the kit's render takes */
@@ -86,6 +109,7 @@ static void smp_render(const bb_inst *m, const float *in, unsigned frames)
     for (unsigned s = 0; s < BB_SOUNDS; s++) {
         smp_voice *v = &smp_v[s]; unsigned lane = bb_sound_pad(s), len = smp_len[s];
         if (!v->on) continue;
+        if (trim_hi[s]) len = len * trim_hi[s] / 1024u;
         float d = (float)m->fx[lane][BB_FX_DELAY] * u, sp = (float)m->fx[lane][BB_FX_SPRING] * u, ph = (float)m->fx[lane][BB_FX_PHASE] * u;
         for (unsigned i = 0; i < frames; i++) {
             unsigned k = (unsigned)v->at;

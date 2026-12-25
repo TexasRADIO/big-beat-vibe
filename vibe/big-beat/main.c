@@ -43,12 +43,17 @@ static void keep_write(void)
 }
 
 /* the audio input through our effects: LEVEL straight through, and its share of the echo, the spring and the phaser */
+static unsigned input_peak;
+static _Atomic int watch_input;
 static volatile uint8_t in_set[4]; static int in_asked;
 #include "sampler.h"
+#include "live.h"
+static uint16_t stage_pixels[1280*720];
+static void stage_event(const vibe_event *e);
 
 /* ---- control -> audio: one writer, one reader ---- */
 enum { Q_KEY, Q_BUTTON, Q_KNOB, Q_PRESET, Q_ALGO, Q_SELECT, Q_PATTERN, Q_NOTE, Q_RUN, Q_TEMPO,
-       Q_STEP, Q_MUTE, Q_FX, Q_KIT, Q_GROOVE, Q_HEAR, Q_PAGE, Q_PARAM, Q_PLAY, Q_UNSAMPLE, Q_SAMPLE, Q_PAD, Q_STEP_OFF };
+       Q_STEP, Q_MUTE, Q_FX, Q_KIT, Q_GROOVE, Q_HEAR, Q_PAGE, Q_PARAM, Q_PLAY, Q_UNSAMPLE, Q_SAMPLE, Q_AUDITION, Q_BAR, Q_LEVEL, Q_TRIM, Q_PAD, Q_STEP_OFF };
 typedef struct { uint8_t what; int16_t a; int32_t b; } ask;
 enum { ASKS = 256 };
 static ask asks[ASKS]; static volatile uint32_t asked, answered;
@@ -99,6 +104,16 @@ static void answer(const ask *q)
         if (!smp_hit(m, &h)) bb_pads_hit(&voice, m, &h); break; }
     case Q_UNSAMPLE: smp_clear((unsigned)q->a); break;
     case Q_SAMPLE: smp_ask((unsigned)q->a, q->b); break;
+    case Q_AUDITION: if (!m->running && smp_len[q->a] && !rec_live) bb_inst_note(m, BB_LOW_NOTE+bb_sound_pad(q->a), 100); break;
+    case Q_BAR: if (q->a >= 0 && q->a < m->bars) m->bar = (uint8_t)q->a; break;
+    case Q_LEVEL: m->pad[bb_sound_pad(q->a)].volume = (uint8_t)q->b; break;
+    case Q_TRIM: {
+        int s = q->a;
+        unsigned v = q->b & 2047, end = trim_hi[s] ? trim_hi[s] : 1024;
+        if (!q->b) trim_lo[s] = trim_hi[s] = 0;
+        else if (q->b & 2048) trim_lo[s] = v + 8 > end ? end - 8 : v;
+        else trim_hi[s] = v < trim_lo[s] + 8 ? trim_lo[s] + 8 : v;
+        break; }
     case Q_PAD: {                                            /* a pad of a grid of any size: sound q->a & 15, step of the pattern q->a >> 4 */
         unsigned pad = bb_sound_pad((unsigned)q->a & 15u), step = (unsigned)q->a >> 4; uint8_t bar = m->bar;
         if (step >= m->bars * 16u || (!q->b && pad != m->selected)) break;
@@ -152,7 +167,7 @@ static void page_tell(void)
 }
 
 /* ---- the control flow's own ---- */
-enum { PADS_STEPS, PADS_SOUNDS, PADS_PATTERNS, PADS_MUTES, PAD_MODES };
+enum { PADS_STEPS, PADS_SOUNDS, PADS_PATTERNS, PADS_MUTES, PAD_MODES, PADS_LIVE };
 static int shift, help, start = 1, pad_mode, b_kind, cursor, fx_in, rec_held, pick, touch_bound;
 static vibe_device_info panel; static uint8_t pad_bound[VIBE_PADS_MAX][2];   /* what each held pad was when it went down: 1 + sound, step */   /* start: the start page; cursor: SEQ's step without pads */
 static float turned[VE_COUNT];                              /* parts of a detent not yet a whole click */
@@ -182,6 +197,8 @@ static int pad_place(int id, int *sound, int *step)
 
 void vibe_on_init(float sample_rate)
 {
+    vibe_stage(stage_pixels,1280,720,0x111111,0);
+    live_clear();
     grid_top = 0;
     for (int i = 0; i < VIBE_PADS_MAX; i++) pad_bound[i][0] = 0;
     rate = (uint32_t)(sample_rate + 0.5f); frames_run = 0;
@@ -197,6 +214,7 @@ void vibe_on_init(float sample_rate)
     { int n = vibe_store_read("set", kept, (int)sizeof kept);      /* what was kept last time, if it reads whole */
       if (n > 0 && bb_store_check(kept, (unsigned)n, &kept_count) && !bb_store_unpack(&machine, kept, (unsigned)n)) { bb_kit_load(&machine, 0); bb_inst_groove(&machine, 1); }
       kept_sum = seen_sum = bb_store_sum(&machine); }
+    smp_prepared = 0;
     smp_load();
     params_declare();
     vibe_notes(VIBE_NOTES);
@@ -214,7 +232,11 @@ static void soft_key(int f)                                  /* F1-F6, by key or
         if (f < PAD_MODES) pad_mode = f;
         else if (f == 4) put(Q_PAGE, BB_PAGE_EDIT, 0);       /* LEVEL: the chosen sound's engine and volume */
         else put(Q_PAGE, machine.page == BB_PAGE_GLO ? BB_PAGE_HOME : BB_PAGE_GLO, 0);
-    } else if (machine.page == BB_PAGE_FX) { fx_in = f == 5; if (f <= BB_FX) put(Q_FX, f, 0); }
+    } else if (machine.page == BB_PAGE_FX) { fx_in = f == 5;
+        if (fx_in && !in_asked) { in_asked = 1; vibe_request(VIBE_REQ_AUDIO_INPUT); }
+        if (f <= BB_FX) put(Q_FX, f, 0); }
+    else if (f == 4) pad_mode = PADS_LIVE;
+    else if (f == 5) { live_clear(); pad_mode = PADS_STEPS; }
     else if (f < PAD_MODES) pad_mode = f;
 }
 /* the grid on the start page: eleven lanes of sixteen steps */
@@ -222,6 +244,23 @@ enum { GRID_X = 62, GRID_Y = 72, STEP_W = 26, LANE_H = 13, BIG_X = 12, BIG_Y = 9
 
 void vibe_on_event(const vibe_event *e)
 {
+    if (e->type == VIBE_EV_TOUCH && e->id == VIBE_TOUCH_UP && live_screen) {
+        live_screen = 0; live_publish(); return;
+    }
+    if (e->type == VIBE_EV_TOUCH && e->id == VIBE_TOUCH_DOWN && !help &&
+        pad_mode == PADS_LIVE && !start && machine.page != BB_PAGE_FX) {
+        int x = VIBE_TOUCH_X(e) - 6, y = VIBE_TOUCH_Y(e) - 72;
+        if (x >= 0 && x < 468 && y >= 0 && y < 144) {
+            live_screen = 1u << (4 * (y / 36) + x / 117); live_publish(); return;
+        }
+    }
+    if (e->type == VIBE_EV_STAGE) { stage_event(e); return; }
+    if (e->type == VIBE_EV_PAD && !e->down && e->id < 16 && (live_keys & (1u << e->id))) {
+        live_keys &= ~(1u << e->id); live_publish(); return;
+    }
+    if (e->type == VIBE_EV_BUTTON && e->down && (e->id == VB_STOP || e->id == VB_RETURN || (e->id == VB_PLAY && machine.running))) {
+        live_clear(); if (pad_mode == PADS_LIVE) pad_mode = PADS_STEPS;
+    }
     { int id, r = vf_event(e, &id);
       if (r == VF_PRESS && id >= 100 && id < 116) put(Q_STEP, sound_now(), id - 100);   /* FOCUS on one of SEQ's sixteen steps */
       if (r != VF_NO) return; }      /* FOCUS took it: DATA walks the tabs, the four values and the soft keys */
@@ -236,6 +275,10 @@ void vibe_on_event(const vibe_event *e)
             break;
         }
         if (pad_bound[e->id][0]) break;
+        if (pad_mode == PADS_LIVE) {
+            if (e->id < 16) { live_keys |= 1u << e->id; live_publish(); }
+            break;
+        }
         if (pad_mode == PADS_STEPS) {
             int sound, step;
             if (!pad_place(e->id, &sound, &step)) break;
@@ -325,6 +368,12 @@ void vibe_on_event(const vibe_event *e)
         if (help) break;
         if (e->id == VIBE_TOUCH_UP) { if (touch_bound) { put(Q_PAD, touch_bound - 1, 0); touch_bound = 0; } break; }   /* let go anywhere: the step it began on */
         if (e->id != VIBE_TOUCH_DOWN) break;
+        if (!start && machine.page==BB_PAGE_FX && x>=12 && x<468 && y>=150 && y<210) {
+            if (!fx_in) put(Q_SELECT,(x-12)/42,0);
+            else if(x>=336 && y>=165 && smp_len[sound_now()] && !rec_live && !machine.running)
+                put(Q_AUDITION,sound_now(),0);
+            break;
+        }
         if (y >= 40 && y < 68) { open_page(x * 6 / 480 > 5 ? 5 : x * 6 / 480); break; }   /* the tab row */
         if (!start && machine.page == BB_PAGE_SEQ) {         /* SEQ's two rows of eight: a press is the pad's, held for its values */
             int c = (x - BIG_X) / BIG_W, r = (y - BIG_Y) / BIG_H;
@@ -365,6 +414,12 @@ void vibe_on_audio(const float *in, float *l, float *r, int n)
     const vibe_transport_info *t = vibe_transport();
     double beat = t && t->has ? t->beat : 0.0, per_frame = t && t->has && t->bpm > 0.0f ? (double)t->bpm / 60.0 / (double)rate : 0.0;
     if (!in) in = vibe_input(0);
+    if (in && watch_input) {
+        float p = 0;
+        for (int i=0;i<n;i++) { float v=in[i]<0?-in[i]:in[i]; if(v>p)p=v; }
+        unsigned peak=p>=1?1024u:(unsigned)(p*1024);
+        if(peak>__atomic_load_n(&input_peak,__ATOMIC_RELAXED)) __atomic_store_n(&input_peak,peak,__ATOMIC_RELAXED);
+    }
     for (uint32_t a = asked; answered != a;) { VIBE_ACQUIRE(); answer(&asks[answered % ASKS]); answered = answered + 1; }
     bb_inst_service(&machine);
     if (pack_ask && !pack_len) { unsigned k = bb_store_pack(&machine, ++kept_count, kept, sizeof kept); pack_ask = 0; pack_len = k ? k : 0xFFFFFFFFu; }
@@ -379,6 +434,7 @@ void vibe_on_audio(const float *in, float *l, float *r, int n)
         smp_record(in ? in + done : 0, stretch); smp_render(&machine, in ? in + done : 0, stretch);
         voice.ext_dry = bus_dry; voice.ext_delay = bus_delay; voice.ext_spring = bus_spring; voice.ext_phase = bus_phase;
         bb_pads_render(&voice, &machine, l + done, r + done, stretch);
+        live_audio(l + done,r + done,stretch,bb_inst_pos(&machine));
         done += stretch; frames_run += stretch;
     }
     for (int i = 0; i < n; i++) {
@@ -420,10 +476,14 @@ static void steps_row(const bb_inst *m, unsigned lane, int x, int y, int w, int 
     }
 }
 
+#include "panels.h"
+
 void vibe_on_draw(uint16_t *fb)
 {
     const bb_inst *m = &machine; char buf[24];
     int k_now = -1, big = !start && m->page == BB_PAGE_SEQ, grid = start && m->page != BB_PAGE_GLO && m->page != BB_PAGE_EDIT;
+    watch_input = !start && m->page == BB_PAGE_FX && fx_in;
+    smp_prepare();
     params_tell(); keep(); keep_write(); page_tell(); smp_keep(0);
     if (!bb_inst_pattern_cued(m) && asked == answered) pick = (int)bb_inst_pattern_now(m);
     vg_clear(PAPER);
@@ -452,7 +512,13 @@ void vibe_on_draw(uint16_t *fb)
         vibe_led_button(VB_K1 + i, K_INK[i], i == k_now ? 1.0f : 0.25f);
     }
 
-    if (grid) {                                             /* the whole kit: eleven lanes of sixteen steps */
+    if (pad_mode == PADS_LIVE && !start && m->page != BB_PAGE_FX) {
+        for (int i=0;i<16;i++) {
+            int x=6+117*(i%4),y=72+36*(i/4),on=live_mask>>i&1;
+            vg_round(x,y,112,32,4,on?INK:i<4?PINK:i<8?YELLOW:i<12?SHADE:BLUE);
+            vg_text(live_label[i],x+56,y+6,VG_MED,on||i>=12?PAPER:INK,VG_CENTER);
+        }
+    } else if (grid) {                                             /* the whole kit: eleven lanes of sixteen steps */
         for (unsigned sound = 0; sound < BB_SOUNDS; sound++) {
             unsigned lane = bb_sound_pad(sound);
             int y = GRID_Y + (int)sound * LANE_H, chosen = lane == m->selected;
@@ -484,21 +550,13 @@ void vibe_on_draw(uint16_t *fb)
         vg_text(b_kind ? "B: KIND" : "B: PRESET", 468, 130, VG_SMALL, GREY, VG_RIGHT);
         if (m->page == BB_PAGE_FX) vg_text(fx_in ? "AUDIO IN" : FX_NAME[m->fx_layer > 4 ? 4 : m->fx_layer], 240, 128, VG_BOLD, 0xB8860B, VG_CENTER);
         if (m->page == BB_PAGE_GLO) { char t[8]; vg_itoa(m->tempo, t); w = bpm_width(t); bpm_draw(fb, t, (480 - w) / 2, 150, INK); }
-        else if (m->page == BB_PAGE_FX && fx_in) {           /* the chosen sound's recording, or how to make one */
-            unsigned sn = (unsigned)sound_now(), len = smp_len[sn];
-            if (rec_live == sn + 1u) { vg_rect(12, 150, 456, 40, RED); vg_text("RECORDING THE INPUT", 240, 162, VG_BOLD, PAPER, VG_CENTER); }
-            else if (!len) { vg_rect(12, 150, 456, 40, SHADE); vg_text("HOLD REC: SAMPLE THE INPUT INTO THIS SOUND", 240, 162, VG_BOLD, GREY, VG_CENTER); }
-            else {
-                vg_rect(12, 150, 456, 40, SHADE);
-                for (unsigned x = 0; x < 456u; x++) {
-                    int top = 0; unsigned from = (unsigned)((uint64_t)x * len / 456u), to = (unsigned)((uint64_t)(x + 1u) * len / 456u);
-                    for (unsigned i = from; i < to; i += 1u + (to - from) / 24u) { int v = __atomic_load_n(&smp[sn][i], __ATOMIC_RELAXED); if (v < 0) v = -v; if (v > top) top = v; }
-                    top = top * 19 / 32768; vg_rect(12 + (int)x, 170 - top, 1, top * 2 + 1, PINK);
-                }
-                vg_text("SHIFT + REC: BACK TO THE DRUM", 468, 194, VG_SMALL, GREY, VG_RIGHT);
-            }
-        } else
-        steps_row(m, m->selected, 12, 150, 24, 40, 5, now, 1);
+        else if (m->page == BB_PAGE_FX && fx_in) panel_input((unsigned)sound_now());
+        else if (m->page == BB_PAGE_FX) panel_sends(m);
+        else if (m->page == BB_PAGE_ENV) panel_env(m);
+        else if (m->page == BB_PAGE_LFO && !m->lfo_layer) panel_lfo(m);
+        else if (m->page == BB_PAGE_ARP) panel_euclid(m,now);
+        else if (m->page == BB_PAGE_HOME) panel_sound(m);
+        else steps_row(m, m->selected, 12, 150, 24, 40, 5, now, 1);
     }
 
     /* the four values, in the four columns the host turns by a drag */
@@ -511,6 +569,12 @@ void vibe_on_draw(uint16_t *fb)
         static const char *const SEQ_NAME[4] = { "SWING", "QUANTIZE", "GRID", "" };
         const char *name = in_page ? IN_NAME[k] : m->page == BB_PAGE_SEQ && m->held == BB_NONE ? SEQ_NAME[k] : bb_inst_knob_name(m, k, names), *text = in_page ? 0 : bb_inst_knob_text(m, k);
         unsigned max = in_page ? 127u : bb_inst_knob_max(m, k), v = in_page ? in_set[k] : bb_inst_knob_value(m, k);
+        if (m->page == BB_PAGE_LFO && !m->lfo_layer && m->held == BB_NONE) {
+            static const char *const shape[] = {"TRI", "SQUARE", "RAMP", "RANDOM"};
+            static const char *const dest[] = {"PITCH", "DECAY", "EMPH", "LEVEL", "MORE 1", "MORE 2", "MORE 3", "MORE 4"};
+            if (k == 1 && m->lfo_shape < 4) text = shape[m->lfo_shape];
+            if (k == 3 && m->pad[m->selected].lfo_to < 8) text = dest[m->pad[m->selected].lfo_to];
+        }
         vg_text(name ? name : "", x + 57, 220, VG_SMALL, GREY, VG_CENTER);
         vg_text(text ? text : vg_itoa((int)v, buf), x + 57, 238, VG_BIG, INK, VG_CENTER);
         vibe_led_ring(VE_1 + (int)k, max ? (float)v / (float)max : 0.0f, 0); vf_encoder(VE_1 + (int)k, x + 8, 216, 99, 58);
@@ -521,6 +585,7 @@ void vibe_on_draw(uint16_t *fb)
         const char *cap = ""; int lit = 0;
         if (!start && m->page == BB_PAGE_FX) { if (f < 5) { cap = FX_NAME[f]; lit = !fx_in && m->fx_layer == f; } else { cap = "IN"; lit = fx_in; } }
         else if (f < PAD_MODES) { cap = PAD_NAME[f]; lit = pad_mode == f; }
+        else if (!start) { cap = f == 4 ? "LIVE" : "RETURN"; lit = f == 4 && pad_mode == PADS_LIVE; }
         else if (start) { cap = f == 4 ? "LEVEL" : "GLOBAL"; lit = f == 4 ? m->page == BB_PAGE_EDIT : m->page == BB_PAGE_GLO; }
         vg_rect(f * 80 + 1, 284, 78, 36, lit ? INK : SHADE);
         vg_text(cap, f * 80 + 40, 294, VG_BOLD, lit ? PAPER : INK, VG_CENTER);
@@ -545,6 +610,12 @@ void vibe_on_draw(uint16_t *fb)
             c = bb_inst_pattern_cued(m) == (unsigned)i + 1 ? YELLOW : BLUE;
             level = bb_inst_pattern_now(m) == (unsigned)i || bb_inst_pattern_cued(m) == (unsigned)i + 1 ? 1.0f : used >> i & 1 ? 0.35f : 0.0f;
         } else if (pad_mode == PADS_MUTES && i < (int)BB_SOUNDS) { c = RED; level = m->pattern.lane[bb_sound_pad((unsigned)i)].mute ? 1.0f : 0.15f; }
+        else if (pad_mode == PADS_LIVE && i < 16) {
+            c = i < 4 ? PINK : i < 8 ? YELLOW : i < 12 ? PAPER : BLUE;
+            level = live_mask >> i & 1 ? 1.f : .25f;
+        }
         vibe_led_pad(i, c, level);
     }
 }
+
+#include "stage.h"
