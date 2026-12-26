@@ -1,5 +1,5 @@
 {
-  "what": "A drum machine made of synthesis: eleven sounds from 375 drum engines, a four-bar sequencer with accents, flams, ratchets and slides, sixteen patterns, five effects. Layer a body and a wire on any drum, put the kit in a room, and play a phrase for the snare to answer. The whole kit on one touch grid, DAW clock and automation, and any sound can sample the audio input.",
+  "what": "Play eleven drums on a four-bar grid. Turn four rings to set the rhythms of the kick, snare, hat and clap. Hold a roll, then let go to drop back into the groove. Layer two sounds on a drum or record your own and trim it on Stage.",
   "displayname": "The Big Beat",
   "author": "Big Beat Studio",
   "kinds": [
@@ -7,5 +7,6 @@
   ],
   "image": "card.png",
   "color": "#FF5FA2",
-  "sounds": "licensed: 24 FM percussion patches from the M-VAVE FM-1 factory set, Apache-2.0; everything else is made in code"
+  "sounds": "licensed: 24 FM percussion patches from the M-VAVE FM-1 factory set, Apache-2.0; everything else is made in code",
+  "video": "https://raw.githubusercontent.com/TexasRADIO/big-beat-vibe/main/docs/Stage-60.mp4"
 }
