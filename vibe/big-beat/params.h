@@ -5,9 +5,9 @@
  * change at the panel is told to the DAW from the draw. Included by main.c only. */
 enum { P_BYTE, P_LEVEL, P_MUTE, P_SELECT };
 typedef struct { uint8_t how, max; uint8_t *at; } param_at;
-enum { PARAMS_MAX = 160 };
+enum { PARAMS_MAX = 200 };
 static vibe_param param_list[PARAMS_MAX]; static param_at param_of[PARAMS_MAX]; static const char *param_group[PARAMS_MAX];
-static char param_ids[PARAMS_MAX][16], param_names[PARAMS_MAX][20], param_tabs[BB_SOUNDS][2][16];
+static char param_ids[PARAMS_MAX][16], param_names[PARAMS_MAX][20], param_tabs[BB_SOUNDS][3][16];
 static float param_told[PARAMS_MAX]; static uint8_t param_wait[PARAMS_MAX]; static int param_count;
 static const char *const SHAPE_NAMES[4] = { "Triangle", "Square", "Ramp", "Random" };
 
@@ -45,6 +45,7 @@ static void param_take(int i, int v)
     else if (p->how == P_MUTE) *p->at = v != 0;
     else if (v >= 1 && v <= (int)BB_SOUNDS) bb_inst_select(&machine, bb_sound_pad((unsigned)v - 1));
 }
+static uint8_t layer_body[BB_SOUNDS],layer_wire[BB_SOUNDS],space_mix_level,space_decay,space_workers,early_level;
 static void params_declare(void)
 {
     static const char *const FOUR[4] = { "pitch", "decay", "tone", "random" }, *const FOUR_N[4] = { " Pitch", " Decay", " Tone", " Random" };
@@ -74,8 +75,8 @@ static void params_declare(void)
     param_add("punch", "Punch", "KIT \xC2\xB7 OUTPUT", P_BYTE, &m->punch, 127, 64.0f);
     param_add("volume", "Volume", "KIT \xC2\xB7 OUTPUT", P_BYTE, &m->volume, 127, 100.0f);
     static const struct { const char *id, *name, *group; uint8_t set, i; } FX[] = {
-        { "delay_time", "Delay Time", "FX \xC2\xB7 DELAY", 1, BB_FX_DELAY }, { "delay_length", "Delay Length", "FX \xC2\xB7 DELAY", 1, BB_FX_SPRING },
-        { "delay_age", "Delay Age", "FX \xC2\xB7 DELAY", 0, BB_FXM_DELAY_AGE },
+        { "delay_time", "Delay Time", "FX \xC2\xB7 DELAY", 1, BB_FX_DELAY }, { "delay_length", "Delay Feedback", "FX \xC2\xB7 DELAY", 1, BB_FX_SPRING },
+        { "delay_age", "Delay Length", "FX \xC2\xB7 DELAY", 0, BB_FXM_DELAY_AGE },
         { "spring_size", "Spring Size", "FX \xC2\xB7 SPRING", 1, BB_FX_DIST }, { "spring_depth", "Spring Depth", "FX \xC2\xB7 SPRING", 0, BB_FXM_SPRING_DEPTH },
         { "spring_space", "Spring Space", "FX \xC2\xB7 SPRING", 0, BB_FXM_SPRING_SPACE },
         { "dist_clip", "Dist Clip", "FX \xC2\xB7 DISTORTION", 0, BB_FXM_DIST_CLIP }, { "dist_sat", "Dist Sat", "FX \xC2\xB7 DISTORTION", 0, BB_FXM_DIST_SAT },
@@ -94,6 +95,17 @@ static void params_declare(void)
         param_add(id, name, "MIX \xC2\xB7 MUTES", P_MUTE, &m->pattern.lane[pad].mute, 1, 0.0f);
     }
     param_add("mix_select", "Sound", "MIX \xC2\xB7 LEVELS", P_SELECT, 0, BB_SOUNDS, 1.0f);
+    for (unsigned s=0;s<BB_SOUNDS;s++){
+        join(param_tabs[s][2],16,NUM[s]," LAYERS");
+        join(id,16,"body_",NUM[s]); join(name,20,NUM[s]," Body");
+        param_add(id,name,param_tabs[s][2],P_BYTE,&layer_body[s],127,0);
+        join(id,16,"wire_",NUM[s]); join(name,20,NUM[s]," Wire");
+        param_add(id,name,param_tabs[s][2],P_BYTE,&layer_wire[s],127,0);
+    }
+    param_add("space_mix","Space mix","SPACE",P_BYTE,&space_mix_level,127,0);
+    param_add("space_decay","Space tail","SPACE",P_BYTE,&space_decay,127,0);
+    param_add("space_jobs","Space workers","SPACE",P_MUTE,&space_workers,1,0);
+    param_add("early","Early room","SPACE",P_BYTE,&early_level,127,0);
     for (int i = 0; i < param_count; i++) param_told[i] = param_list[i].def = param_now(i);
     vibe_params(param_list, param_count); vibe_param_groups(param_group);
 }

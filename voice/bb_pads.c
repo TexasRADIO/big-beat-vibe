@@ -1557,7 +1557,8 @@ static void bass_piece_mix(const bb_inst *, float *, float *, float *, float *, 
 #define BASS_MIX(m,l,r,ds,ss,n,gain) bb_bass_into_sends(pads_bass,m,l,r,ds,ss,n,gain)
 #endif
 #define BASS_PIECE(m, l, r, ds, ss, n, lift) do { if (pads_bass) BASS_MIX(m, l, r, ds, ss, n, 1.0f / (lift)); \
-                                          if (pads_smp) bb_smp_into(pads_smp, l, r, n, 1.0f / (lift)); } while (0)
+                                          if (pads_smp) smp_piece(l, r, n, 1.0f / (lift)); } while (0)
+static void smp_piece(float *l, float *r, unsigned n, float gain);
 #else
 #define BASS_PIECE(m, l, r, ds, ss, n, lift) do { } while (0)
 #endif
@@ -1639,6 +1640,12 @@ static float pump_now(const bb_pads *p, const bb_inst *m, unsigned pad, float *e
     float e = envelope ? *envelope : -1.0f;
     if (e < 0.0f) {
         float since = (float)(p->clock - p->pump_at), held = (float)m->pump[2] * (0.120f / 127.0f) * p->rate;
+#ifdef BB_FX_FRAME_CLOCK
+        /* The kick takes effect at once. Sample the release on the
+         * engine grid even if the host cuts a slice short. */
+        unsigned offset = p->clock & 63u;
+        since = p->clock - p->pump_at < offset ? 0.0f : (float)(p->clock - p->pump_at - offset);
+#endif
         float back = 0.030f * fm_powf(20.0f, (float)m->pump[1] * (1.0f / 127.0f)) * p->rate;
         if (since < held) e = 1.0f;
         else if (since < held + back) { e = 1.0f - (since - held) / back; e *= e; }
@@ -2010,12 +2017,21 @@ static void output_run(bb_pads *p, float punch, float drive, float *l, float *r,
         x = soft(x + 0.12f * drive * x * x); y = soft(y + 0.12f * drive * y * y);  /* the lopsided part adds the octave */
         out_dc_l += (x - out_dc_l) * 0.0005f; out_dc_r += (y - out_dc_r) * 0.0005f;   /* and its offset is taken off */
         x = (x - out_dc_l) * post; y = (y - out_dc_r) * post;
-#if BB1
+#if BB1 || defined(BB_LINKED_OUT)
         l[i] = x; r[i] = y; /* preserve overs until both channels and returns are together */
 #else
         l[i] = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x; r[i] = y > 1.0f ? 1.0f : y < -1.0f ? -1.0f : y;
 #endif
     }
+    /* Left with nothing coming in, the followers and the offsets fall through the smallest floats ("denormals"),
+     * which some processors take many times longer over: on a computer the stopped instrument cost two and a half
+     * times what it should from four seconds after the last sound (26 December 2026). As voice/bb_fx.c does: set
+     * to nothing at the end of a block once under 1e-20, 400 dB down. */
+    if (out_fast < 1e-20f) out_fast = 0.0f;
+    if (out_slow < 1e-20f) out_slow = 0.0f;
+    if (out_comp < 1e-20f) out_comp = 0.0f;
+    if (out_dc_l < 1e-20f && out_dc_l > -1e-20f) out_dc_l = 0.0f;
+    if (out_dc_r < 1e-20f && out_dc_r > -1e-20f) out_dc_r = 0.0f;
     p->out_fast = out_fast; p->out_slow = out_slow; p->out_comp = out_comp; p->out_dc_l = out_dc_l; p->out_dc_r = out_dc_r;
 }
 
@@ -2033,11 +2049,24 @@ static void output_stage(bb_pads *p, const bb_inst *m, float *l, float *r, unsig
         return;
     }
     const float follow = 8.0f / (0.008f * p->rate), near = 1.0f / (127.0f * 64.0f);
+#ifdef BB_FX_FRAME_CLOCK
+    /* Preserve the eight-sample smoothing interval over partial calls. */
+    unsigned k;
+    for (unsigned at = 0; at < n; at += k) {
+        unsigned offset = (p->clock + at) & 7u;
+        k = n - at > 8u - offset ? 8u - offset : n - at;
+        if (!offset) {
+            float d = to_drive - p->out_drive, q = to_punch - p->out_punch;
+            p->out_drive = d < near && d > -near ? to_drive : p->out_drive + d * follow;
+            p->out_punch = q < near && q > -near ? to_punch : p->out_punch + q * follow;
+        }
+#else
     for (unsigned at = 0; at < n; at += 8u) {
         unsigned k = n - at > 8u ? 8u : n - at;
         float d = to_drive - p->out_drive, q = to_punch - p->out_punch;
         p->out_drive = d < near && d > -near ? to_drive : p->out_drive + d * follow;
         p->out_punch = q < near && q > -near ? to_punch : p->out_punch + q * follow;
+#endif
         float in = (p->out_drive + p->out_punch) * 127.0f;              /* 1 from one step of either knob */
         if (in >= 1.0f) { output_run(p, p->out_punch, p->out_drive, l + at, r + at, k); continue; }
         float dl[8], dr[8];
@@ -2050,7 +2079,7 @@ static void output_stage(bb_pads *p, const bb_inst *m, float *l, float *r, unsig
 void bb_pads_set_fx(bb_pads *p, bb_fx *fx) { p->fx = fx; if (fx) bb_fx_init(fx, p->rate); }
 
 static void fm6_render_mix(bb_pads *p, unsigned pad, float *left, float *right,
-                           float *phase_l, float *phase_r, float *delay, float *spring, unsigned frames)
+                           float *phase_l, float *phase_r, float *delay, float *spring, unsigned frames, float *stem, int slot)
 {
     if (!p->fm6_active[pad]) return;
     /* Build 93: what each sample reads is taken into locals once and written back at the end. The writes to the output
@@ -2080,6 +2109,11 @@ static void fm6_render_mix(bb_pads *p, unsigned pad, float *left, float *right,
             if (!--p->fm6_fade[pad]) { bb_fm6_stop(&p->fm6[pad]); at = BB_FM6_BLOCK; }
         }
 
+#ifdef BB_STEMS
+        if (stem) stem[i] += (x * pan_l + x * pan_r) * 0.70710678f;
+#else
+        (void)stem; (void)slot;
+#endif
         if (dist_mix > 0.0f) {
             float d = x * c->dist_gain;
             d += c->dist_lop * d * d;
@@ -2101,8 +2135,16 @@ static void fm6_render_mix(bb_pads *p, unsigned pad, float *left, float *right,
             phase_l[i] += ph * pan_l; phase_r[i] += ph * pan_r;
             x -= ph;
         }
-        if (delay) delay[i] += x * fx_delay;
-        if (spring) spring[i] += x * fx_spring;
+#ifdef BB_STEMS
+        /* A private FM slot keeps one unscaled send and the pre-effects tap.
+         * Core 0 applies both send gains after the worker has finished. */
+        if (slot) delay[i] = x;
+        else
+#endif
+        {
+            if (delay) delay[i] += x * fx_delay;
+            if (spring) spring[i] += x * fx_spring;
+        }
         left[i] += x * pan_l; right[i] += x * pan_r;
     }
     p->fm6_at[pad] = (uint8_t)at; p->fm6_age[pad] = age;
@@ -2120,7 +2162,13 @@ static void stems_piece(const bb_inst *m, unsigned n)
     int room = bb_stems_on && bb_stems_pos + n <= BB_STEMS_FRAMES;
     for (unsigned v = 0; v < BB_CIRCUIT_VOICES; v++) {
         unsigned g = 3;
+#ifdef BB_STEMS_EACH
+        _Static_assert(BB_STEM_GROUPS == BB_CIRCUIT_VOICES, "a channel a sound");
+        g = v; (void)m;
+        if (0) {
+#else
         if (v < BB_PADS && m->pad[v].engine < ENGINES) {
+#endif
             unsigned kind = engine_kind_of(m->pad[v].engine);
             g = kind == BB_KIND_KICK ? 0u : kind == BB_KIND_SNARE || kind == BB_KIND_CLAP || kind == BB_KIND_RIM ? 1u
               : kind == BB_KIND_OPEN_HAT || kind == BB_KIND_CLOSED_HAT || kind == BB_KIND_CYMBAL ? 2u : 3u;
@@ -2129,33 +2177,29 @@ static void stems_piece(const bb_inst *m, unsigned n)
         if (v < BB_PADS) stem_at[v] = bb_circuit_stem[v];
     }
 }
-static void stems_fm(unsigned pad, const float *l, const float *r, unsigned n)
-{
-    float *stem = stem_at[pad];
-    if (stem) for (unsigned i = 0; i < n; i++) stem[i] += (l[i] + r[i]) * 0.70710678f;
-}
-/* an FM sound alone first, then added (0 + x is x: the sum is what it was) */
-static void fm6_render_tap(bb_pads *p, unsigned pad, float *left, float *right,
-                           float *phase_l, float *phase_r, float *delay, float *spring, unsigned frames)
-{
-    static float tl[BB_PADS_BLOCK], tr[BB_PADS_BLOCK];   /* not on the interrupt stack; only the first core comes here */
-    if (!bb_stems_on) { fm6_render_mix(p, pad, left, right, phase_l, phase_r, delay, spring, frames); return; }
-    if (!p->fm6_active[pad]) return;
-    for (unsigned i = 0; i < frames; i++) tl[i] = tr[i] = 0.0f;
-    fm6_render_mix(p, pad, tl, tr, phase_l, phase_r, delay, spring, frames);
-    for (unsigned i = 0; i < frames; i++) { left[i] += tl[i]; right[i] += tr[i]; }
-    stems_fm(pad, tl, tr, frames);
-}
-#define FM6_MIX fm6_render_tap
 #define STEMS_PIECE(m, n) stems_piece(m, n)
 #define STEMS_NEXT(n) (bb_stems_pos += (n))
-#define STEMS_FM(pad, l, r, n) stems_fm(pad, l, r, n)
+#define STEM_AT(pad) stem_at[pad]
 #else
-#define FM6_MIX fm6_render_mix
 #define STEMS_PIECE(m, n) ((void)0)
 #define STEMS_NEXT(n) ((void)0)
-#define STEMS_FM(pad, l, r, n) ((void)0)
+#define STEM_AT(pad) 0
 #endif
+#if BB1
+/* BB1's sampled drums, of either machine: into the sum, and each on the recording's channel for what it is, at
+ * the level the synthesised drums are kept at (before the kit's lift) */
+static void smp_piece(float *l, float *r, unsigned n, float gain)
+{
+#if defined(BB_STEMS) && !defined(BB_STEMS_EACH)
+    if (bb_stems_on && bb_stems_pos + n <= BB_STEMS_FRAMES) {
+        float *const own[4] = { bb_stems[0] + bb_stems_pos, bb_stems[1] + bb_stems_pos, bb_stems[2] + bb_stems_pos, bb_stems[3] + bb_stems_pos };
+        bb_smp_into_groups(pads_smp, l, r, n, gain, own); return;
+    }
+#endif
+    bb_smp_into(pads_smp, l, r, n, gain);
+}
+#endif
+#define FM6_MIX(p, v, l, r, pl, pr, d, s, n) fm6_render_mix(p, v, l, r, pl, pr, d, s, n, STEM_AT(v), 0)
 
 void bb_pads_render(bb_pads *p, const bb_inst *m, float *left, float *right, unsigned frames)
 {
@@ -2218,6 +2262,9 @@ void bb_pads_render(bb_pads *p, const bb_inst *m, float *left, float *right, uns
             for (unsigned i = 0; i < n; i++) {
 #if BB1
                 studio_sum(p, dl + i, dr + i, wl[i] * back, wr[i] * back);
+#elif defined(BB_LINKED_OUT)
+                /* The host shapes stereo peaks once, after its performance effects. */
+                dl[i] += wl[i] * back; dr[i] += wr[i] * back;
 #else
                 float x = dl[i] + wl[i] * back, y = dr[i] + wr[i] * back;
                 dl[i] = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x; dr[i] = y > 1.0f ? 1.0f : y < -1.0f ? -1.0f : y;

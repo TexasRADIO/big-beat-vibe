@@ -8,6 +8,13 @@
 #endif
 #include <string.h>
 
+/* VIBE can keep a larger compact set. Fixed-size legacy images and FM-1
+ * journals retain their original lengths, checksums and fallback behavior. */
+#ifdef BB_STORE_HOST_LIMIT
+#define BB_STORE_COMPACT_LIMIT BB_STORE_HOST_LIMIT
+#else
+#define BB_STORE_COMPACT_LIMIT BB_STORE_MAX
+#endif
 #define put32 bb_put32
 #if BB1
 #define BB1_COMPACT 1
@@ -55,7 +62,7 @@ static unsigned others_fit(const bb_inst *m,unsigned body,unsigned *bytes)
 {
     unsigned n=0, at=body+2u;
     for (unsigned i=0;i<BB_PATTERNS;i++) if (i!=m->pat_now && bb_bank_has(i)) {
-        if (at+4u+bb_bank_bytes(i)>BB_STORE_MAX) break;
+        if (at+4u+bb_bank_bytes(i)>BB_STORE_COMPACT_LIMIT) break;
         at+=4u+bb_bank_bytes(i); n++;
     }
     if (bytes) *bytes=at-body;
@@ -99,8 +106,8 @@ static unsigned pump_trim(const bb_inst *m)
     unsigned trailer=pumps(m);
     if (!trailer) return 0;
     unsigned need=own_size(m)+(follows(m)?0u:1u)+2u+trailer;
-    if (need<=BB_STORE_MAX) return 0;
-    unsigned omit=need-BB_STORE_MAX, available=0;
+    if (need<=BB_STORE_COMPACT_LIMIT) return 0;
+    unsigned omit=need-BB_STORE_COMPACT_LIMIT, available=0;
     for (unsigned i=0;i<BB_LANES;i++) for (unsigned s=0;s<BB_STEPS;s++) {
         unsigned v=beside(&m->pattern.lane[i],s);
         available+=v && !(v&BB_VEL_SLIDE);
@@ -112,7 +119,7 @@ static unsigned kept(const bb_inst *m,unsigned *body)
 {
     unsigned at=own_size(m)+(follows(m)?0u:1u)+pumps(m);         /* version 18: FOLLOW's count always; 19: the pump is written after the patterns, counted before them */
     if (body) *body=at;
-    return others(m) && at<=BB_STORE_MAX?others_fit(m,at,0):0u;
+    return others(m) && at<=BB_STORE_COMPACT_LIMIT?others_fit(m,at,0):0u;
 }
 unsigned bb_store_patterns_kept(const bb_inst *m,unsigned *all) { if (all) *all=others(m); return kept(m,0); }
 unsigned bb_store_compact_size(const bb_inst *m)
@@ -121,7 +128,7 @@ unsigned bb_store_compact_size(const bb_inst *m)
     if (trim==~0u) return 0;
     if (trim) return own_size(m)+(follows(m)?0u:1u)+2u+pumps(m)-trim;
     unsigned body, more;
-    if (!kept(m,&body)) return pumps(m) && body+2u<=BB_STORE_MAX ? body+2u : own_size(m);   /* a pump and no other pattern: "none" takes two */
+    if (!kept(m,&body)) return pumps(m) && body+2u<=BB_STORE_COMPACT_LIMIT ? body+2u : own_size(m);   /* a pump and no other pattern: "none" takes two */
     others_fit(m,body,&more);
     return body+more;
 }
@@ -135,7 +142,7 @@ static unsigned own_size(const bb_inst *m)
     for (unsigned i=0;i<BB_LOCKS;i++) if (lock_used(&m->pattern,i)) n+=1u+BB_LOCK_PARAMS;
     return n;
 }
-int bb_store_exact(const bb_inst *m) { return !pump_trim(m) && ((!velocities(m) && !follows(m)) || (own_size(m)<=BB_STORE_MAX)); }
+int bb_store_exact(const bb_inst *m) { return !pump_trim(m) && ((!velocities(m) && !follows(m)) || (own_size(m)<=BB_STORE_COMPACT_LIMIT)); }
 static unsigned pack_compact(const bb_inst *m,uint32_t count,uint8_t *image,unsigned size)
 {
     memcpy(image,"BB27",4);
@@ -368,7 +375,12 @@ unsigned bb_store_pack(const bb_inst *m, uint32_t count, uint8_t *image, unsigne
     if (velocities(m) || follows(m) || others(m) || pumps(m) || BB1_COMPACT) {            /* version 15: some step has its exact velocity (BB1: always, to leave room after the set) */
         unsigned size=bb_store_compact_size(m);
         if (!size) return 0;
+#ifdef BB_STORE_HOST_LIMIT
+        if (size>room || size>BB_STORE_COMPACT_LIMIT || kept(m,0)!=others(m) || pump_trim(m)) return 0;
+        return pack_compact(m,count,image,size);
+#else
         if (size<=BB_STORE_MAX) return pack_compact(m,count,image,size);
+#endif
     }                                                               /* too full for that: the old way, at the nearest strength */
     memcpy(image,"BB27",4);
     put32(image+4,version); put32(image+8,count); put32(image+12,BB_STORE_MAX-BB_STORE_HEAD);
@@ -406,7 +418,7 @@ int bb_store_check(const uint8_t *image,unsigned bytes,uint32_t *count)
     if (bytes<BB_STORE_HEAD || memcmp(image,"BB27",4)) return 0;
     if (get32(image+4)>=BB_STORE_COMPACT && get32(image+4)<=BB_STORE_VERSION) {   /* the compact set: as long as it says, within what a set may be */
         unsigned body=get32(image+12);
-        if (body<BB_STORE_C_FIXED-BB_STORE_HEAD || body>BB_STORE_MAX-BB_STORE_HEAD || bytes<BB_STORE_HEAD+body ||
+        if (body<BB_STORE_C_FIXED-BB_STORE_HEAD || body>BB_STORE_COMPACT_LIMIT-BB_STORE_HEAD || bytes<BB_STORE_HEAD+body ||
             get32(image+16)!=checksum(image,BB_STORE_HEAD+body)) return 0;
         if (count) *count=get32(image+8);
         return 1;

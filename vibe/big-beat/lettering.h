@@ -18,7 +18,7 @@ static int name_width(const char *t)
     for (; *t; t++) { int g = name_glyph(*t); if (*t == ' ') w += BB_NAME_SPACE; else if (g < 0) return -1; else w += bb_name_w[g] + BB_NAME_GAP; }
     return w;
 }
-static void name_draw(uint16_t *fb, const char *t, int x, int y, uint32_t colour)
+static void name_draw_at(uint16_t *fb,int width,int height, const char *t, int x, int y, uint32_t colour)
 {
     uint16_t c = ink565(colour);
     for (; *t; t++) {
@@ -28,11 +28,12 @@ static void name_draw(uint16_t *fb, const char *t, int x, int y, uint32_t colour
         for (int r = 0; r < BB_NAME_H; r++) for (int b = 0; b < bb_name_w[g]; b++)
             if (bb_name_pixels[bb_name_at[g] + (unsigned)r * stride + (unsigned)b / 8u] & (0x80u >> (b & 7))) {
                 int px = x + b, py = y + r;
-                if (px >= 0 && px < 480 && py >= 0 && py < 320) fb[py * 480 + px] = c;
+                if (px >= 0 && px < width && py >= 0 && py < height) fb[py * width + px] = c;
             }
         x += bb_name_w[g] + BB_NAME_GAP;
     }
 }
+static void name_draw(uint16_t *fb,const char *s,int x,int y,uint32_t c){name_draw_at(fb,480,320,s,x,y,c);}
 static int bpm_glyph(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch == 'B' ? 10 : ch == 'P' ? 11 : 12; }
 static int bpm_width(const char *t) { int w = 0; for (; *t; t++) w += bb_bpm_w[bpm_glyph(*t)] + BB_BPM_GAP; return w; }
 static void bpm_draw(uint16_t *fb, const char *t, int x, int y, uint32_t colour)

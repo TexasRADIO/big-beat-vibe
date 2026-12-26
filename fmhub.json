@@ -1,7 +1,7 @@
 {
-  "what": "A drum machine made of synthesis: eleven sounds from 375 drum engines, a four-bar sequencer with accents, flams, ratchets and slides, sixteen patterns, five effects. The whole kit on one touch grid, DAW clock and automation, and any sound can sample the audio input.",
+  "what": "A drum machine made of synthesis: eleven sounds from 375 drum engines, a four-bar sequencer with accents, flams, ratchets and slides, sixteen patterns, five effects. Layer a body and a wire on any drum, put the kit in a room, and play a phrase for the snare to answer. The whole kit on one touch grid, DAW clock and automation, and any sound can sample the audio input.",
   "displayname": "The Big Beat",
-  "author": "Texas Radio",
+  "author": "Big Beat Studio",
   "kinds": [
     "drums"
   ],

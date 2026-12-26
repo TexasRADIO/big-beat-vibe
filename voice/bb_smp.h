@@ -35,6 +35,7 @@ typedef struct {
     int32_t predictor, index, previous, current;
     float gain, fade;             /* fade: what the level is multiplied by each frame (1: the sound at its own length) */
     uint8_t active, choke, lane;
+    uint8_t group;                /* which of the recording's four channels it is on: 0 kick, 1 snare clap rim, 2 hats cymbals, 3 the rest */
 } bb_smp_voice;
 typedef struct { const bb_smp_lib *lib; bb_smp_voice voice[BB_SMP_VOICES]; uint32_t clock; uint32_t out_rate; uint8_t last; } bb_smp;
 
@@ -49,6 +50,10 @@ void bb_smp_shorten(bb_smp *s, float seconds);
 void bb_smp_stop(bb_smp *s);
 /* added to left and right, in the middle */
 void bb_smp_into(bb_smp *s, float *left, float *right, unsigned frames, float gain);
+/* the same, and each sound also added to its own channel of the recording (group[0..3]; 0, or an entry 0: not kept) */
+void bb_smp_into_groups(bb_smp *s, float *left, float *right, unsigned frames, float gain, float *const *group);
+/* the channel a sound recorded under that MIDI note is kept on */
+unsigned bb_smp_group_of(unsigned note);
 unsigned bb_smp_sounding(const bb_smp *s);
 /* voice/bb_pads.c, with BB1: the machines of an opened library become kits after the synthesised ones, and their
  * sounds join the drums before the output stage (0, or a library with none: no sampled kits) */

@@ -50,6 +50,36 @@ static float tape(float x)                         /* what a hot recording does:
     return x - x * x * x * (4.0f / 27.0f);
 }
 
+#ifdef BB_FX_FRAME_CLOCK
+static void phase_piece(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, float *dry_r, unsigned n);
+void bb_fx_phaser(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, float *dry_r, unsigned n)
+{
+    /* Keep the sweep on a fixed clock. A host may split any interval,
+     * including its first nonzero sample, into separate callbacks. */
+    while (n) {
+        while (!f->phase_left && n && *in_l == 0.0f && *in_r == 0.0f) {
+            in_l++; in_r++; dry_l++; dry_r++; n--;
+        }
+        if (!n) return;
+        unsigned part = BB_FX_BLOCK - f->phase_pos;
+        if (part > n) part = n;
+        for (unsigned k = part; k; k--) {
+            if (in_l[k-1] != 0.0f || in_r[k-1] != 0.0f) {
+                f->phase_left = (uint32_t)(0.25f * f->rate) + k;
+                break;
+            }
+        }
+        if (part > f->phase_left) part = f->phase_left;
+        f->phase_left -= part;
+        phase_piece(f, in_l, in_r, dry_l, dry_r, part);
+        f->phase_pos = (f->phase_pos + part) % BB_FX_BLOCK;
+        n -= part;
+        in_l += part; in_r += part; dry_l += part; dry_r += part;
+    }
+}
+static void phase_piece(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, float *dry_r, unsigned n)
+{
+#else
 void bb_fx_phaser(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, float *dry_r, unsigned n)
 {
     if (!silent(in_l, n) || !silent(in_r, n)) f->phase_left = (uint32_t)(0.25f * f->rate);
@@ -57,8 +87,12 @@ void bb_fx_phaser(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, 
     f->phase_left = f->phase_left > n ? f->phase_left - n : 0u;
     /* The sweep is worked out once a block: a triangle, bent so it spends as long in each octave. 300 Hz .. 4.8 kHz. */
     uint32_t step = (uint32_t)(f->sweep_hz * (float)n / f->rate * 4294967296.0f);
+#endif
     const float *in[2] = {in_l, in_r}; float *out[2] = {dry_l, dry_r};
     float low_k = 1.0f - fm_expf(-6.2831853f * 180.0f / f->rate);
+#ifdef BB_FX_FRAME_CLOCK
+    if (!f->phase_pos) {
+#endif
     const float span = 1.0f + 63.0f * f->sweep_depth;                                  /* at full depth six octaves, 150 Hz .. 9.6 kHz; at none 1.2 kHz */
     /* span is positive; reuse exactly fm_powf's log2/exp2 operations for all three powers. */
     const float octaves = fm_log2f(span);
@@ -69,6 +103,14 @@ void bb_fx_phaser(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, 
         float hz = centre * fm_exp2f(tri * octaves);
         float t = 3.14159265f * hz / f->rate; t = t > 1.2f ? 1.2f : t;
         float a = (1.0f - t) / (1.0f + t);                                           /* first-order all-pass, tan(x) ~ x this low */
+#ifdef BB_FX_FRAME_CLOCK
+        f->phase_a[side] = a;
+    }
+    f->sweep += (uint32_t)(f->sweep_hz * (float)BB_FX_BLOCK / f->rate * 4294967296.0f);
+    }
+    for (unsigned side = 0; side < 2; side++) {
+        float a = f->phase_a[side];
+#endif
         float *z = f->stage[side];
         for (unsigned i = 0; i < n; i++) {
             float x = in[side][i];
@@ -82,7 +124,9 @@ void bb_fx_phaser(bb_fx *f, const float *in_l, const float *in_r, float *dry_l, 
         f->split[side] = bb_settle(f->split[side]); f->back[side] = bb_settle(f->back[side]);
         for (unsigned k = 0; k < BB_FX_STAGES; k++) z[k] = bb_settle(z[k]);
     }
+#ifndef BB_FX_FRAME_CLOCK
     f->sweep += step;
+#endif
 }
 
 
@@ -90,7 +134,15 @@ void bb_fx_returns(bb_fx *f, const float *delay_in, const float *spring_in, floa
 {
     for (unsigned i = 0; i < n; i++) wet_l[i] = wet_r[i] = 0.0f;
     /* DELAY. Rings on until the last echo is under hearing. */
-    if (!silent(delay_in, n)) {
+#ifdef BB_FX_FRAME_CLOCK
+    /* A silent prefix must not accelerate the tape glide on wake-up. */
+    unsigned begin = 0;
+    if (!f->delay_left && !f->flush_left)
+        while (begin < n && delay_in[begin] == 0.0f) begin++;
+#else
+    const unsigned begin = 0;
+#endif
+    if (!silent(delay_in + begin, n - begin)) {
         /* as many times round as it takes the echo to fall 60 dB (one, if nothing is fed back), and never over 30 s */
         float rounds = f->repeat >= 0.98f ? 1.0e6f : f->repeat > 0.01f ? fm_logf(0.001f) / fm_logf(f->repeat) : 1.0f, most = 30.0f * f->rate;   /* feeding itself: the full thirty seconds */
         float frames = f->time_to * ((rounds < 1.0f ? 1.0f : rounds) + 1.0f);
@@ -100,13 +152,13 @@ void bb_fx_returns(bb_fx *f, const float *delay_in, const float *spring_in, floa
      * more round with nothing fed back, which leaves it blank. */
     if (f->delay_left || f->flush_left) {
         float repeat = f->delay_left ? f->repeat : 0.0f;
-        if (f->delay_left) { f->delay_left = f->delay_left > n ? f->delay_left - n : 0u; f->flush_left = f->delay_left ? 0u : BB_FX_RING; }
+        if (f->delay_left) { f->delay_left = f->delay_left > (n - begin) ? f->delay_left - (n - begin) : 0u; f->flush_left = f->delay_left ? 0u : BB_FX_RING; }
         else f->flush_left = f->flush_left > n ? f->flush_left - n : 0u;
         /* a new tape passes 60 Hz .. 6.5 kHz; an old one 320 Hz .. 1.4 kHz, and is driven harder into its curve */
         float low_k = 1.0f - fm_expf(-6.2831853f * (6500.0f * fm_powf(0.215f, f->age)) / f->rate), high_k = 1.0f - fm_expf(-6.2831853f * (60.0f * fm_powf(5.3f, f->age)) / f->rate);
         float hot = 1.0f + 1.5f * f->age;
         float right = 0.011f * f->rate;                                              /* the right side hears it 11 ms later: width without a second tape */
-        for (unsigned i = 0; i < n; i++) {
+        for (unsigned i = begin; i < n; i++) {
             /* a new TIME is reached as a tape machine reaches a new speed: most of the way in a fifth of a second,
              * the echoes bending in pitch as it goes, and never so fast that the tape would run backwards */
             float move = (f->time_to - f->time) * f->glide;
@@ -127,6 +179,14 @@ void bb_fx_returns(bb_fx *f, const float *delay_in, const float *spring_in, floa
         f->tape_low = bb_settle(f->tape_low); f->tape_high = bb_settle(f->tape_high);
     }
     /* the room */
+#ifdef BB_ROOM_FRAME_GLIDE
+    /* Wake on the first excited sample, even when the host splits the
+     * leading silence into a separate callback. Delay has already run. */
+    if (!f->spring_left) {
+        while (n && *spring_in == 0.0f) { spring_in++; wet_l++; wet_r++; n--; }
+        if (!n) return;
+    }
+#endif
     if (!silent(spring_in, n)) f->spring_left = (uint32_t)(12.0f * f->rate);
     if (f->spring_left) {
         f->spring_left = f->spring_left > n ? f->spring_left - n : 0u;

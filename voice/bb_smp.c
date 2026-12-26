@@ -118,7 +118,7 @@ int bb_smp_play(bb_smp *s, unsigned kit, unsigned lane, float level, float pitch
     v->data = z->data; v->frames = z->frames;
     v->rate = s->out_rate == 44100u ? z->rate : (uint32_t)((uint64_t)z->rate * 44100u / s->out_rate);
     if (pitch != 1.0f) { float r = (float)v->rate * (pitch < 0.25f ? 0.25f : pitch > 4.0f ? 4.0f : pitch); v->rate = r < 1.0f ? 1u : r > 262144.0f ? 262144u : (uint32_t)r; }
-    v->gain = level * BB_SMP_GAIN * (1.0f / 32768.0f); v->choke = z->choke; v->lane = (uint8_t)lane; v->born = s->clock++; v->active = 1;
+    v->gain = level * BB_SMP_GAIN * (1.0f / 32768.0f); v->choke = z->choke; v->lane = (uint8_t)lane; v->group = (uint8_t)bb_smp_group_of(z->note); v->born = s->clock++; v->active = 1;
     v->fade = 1.0f; s->last = (uint8_t)(v - s->voice);
     return 1;
 }
@@ -160,17 +160,26 @@ static float tick(bb_smp_voice *v)
     return (float)v->previous + (float)(v->current - v->previous) * ((float)f * (1.0f / 65536.0f));
 }
 
-void bb_smp_into(bb_smp *s, float *left, float *right, unsigned frames, float gain)
+/* by what the sound is, whatever key plays it: a tom key that falls back to another tom is still a tom */
+unsigned bb_smp_group_of(unsigned note)
+{
+    return note == 35u || note == 36u ? 0u
+         : note == 37u || note == 38u || note == 39u || note == 40u ? 1u
+         : note == 42u || note == 44u || note == 46u || note == 49u || note == 51u || note == 52u || note == 55u || note == 57u || note == 59u ? 2u : 3u;
+}
+void bb_smp_into_groups(bb_smp *s, float *left, float *right, unsigned frames, float gain, float *const *group)
 {
     for (unsigned k = 0; k < BB_SMP_VOICES; k++) {
         bb_smp_voice *v = &s->voice[k];
         if (!v->active) continue;
+        float *own = group ? group[v->group & 3u] : 0;
         if (v->fade == 1.0f) {
             float g = v->gain * gain;
-            for (unsigned i = 0; i < frames && v->active; i++) { float x = tick(v) * g; left[i] += x; right[i] += x; }
+            for (unsigned i = 0; i < frames && v->active; i++) { float x = tick(v) * g; left[i] += x; right[i] += x; if (own) own[i] += x; }
         } else {
-            for (unsigned i = 0; i < frames && v->active; i++) { float x = tick(v) * v->gain * gain; v->gain *= v->fade; left[i] += x; right[i] += x; }
+            for (unsigned i = 0; i < frames && v->active; i++) { float x = tick(v) * v->gain * gain; v->gain *= v->fade; left[i] += x; right[i] += x; if (own) own[i] += x; }
             if (v->gain < 1.0e-9f && v->gain > -1.0e-9f) v->active = 0;      /* 100 dB down: gone */
         }
     }
 }
+void bb_smp_into(bb_smp *s, float *left, float *right, unsigned frames, float gain) { bb_smp_into_groups(s, left, right, frames, gain, 0); }

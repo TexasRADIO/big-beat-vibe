@@ -30,7 +30,12 @@ enum { BB_KIND_KICK, BB_KIND_SNARE, BB_KIND_TOM, BB_KIND_RIM, BB_KIND_CLAP, BB_K
  * each group, for one audio block. The caller clears them and sets bb_stems_pos to 0 before a block's first render;
  * every render adds its frames after the last one's. Groups: 0 bass drums; 1 snares, claps and rims; 2 hats and
  * cymbals; 3 everything else. */
+#ifdef BB_STEMS_EACH
+/* The Big Beat for VIBE FM: every sound its own channel (a host with more outputs gives each drum one), not four groups. */
+enum { BB_STEM_GROUPS = 27, BB_STEMS_FRAMES = 256 };
+#else
 enum { BB_STEM_GROUPS = 4, BB_STEMS_FRAMES = 256 };
+#endif
 extern float bb_stems[BB_STEM_GROUPS][BB_STEMS_FRAMES];
 extern unsigned bb_stems_pos;
 /* 0: nothing is taken and every sound is rendered straight into the sum, as a build without BB_STEMS does (the

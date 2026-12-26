@@ -119,10 +119,23 @@ static void room_step(bb_room *r, float x, float *out_l, float *out_r)
 
 void bb_room_process(bb_room *r, const float *send, float *left, float *right, unsigned frames)
 {
+#ifdef BB_ROOM_FRAME_GLIDE
+    /* VIBE hosts may split a render at any sample. Count room samples
+     * on the circular write index, advancing once per complete group. */
+    _Static_assert(BB_ROOM_LINE_MAX % 64 == 0, "room glide alignment");
+    for (unsigned n = 0; n < frames; n++) {
+        if ((r->at[0] & 63u) == 63u) {
+            for (unsigned i = 0; i < BB_ROOM_LINES; i++) {
+                if (r->len[i] < r->want[i]) r->len[i]++;
+                else if (r->len[i] > r->want[i]) r->len[i]--;
+            }
+        }
+#else
     /* a room's size knob glides: each line moves a sample towards its length each block (heard as a slight bend
      * while the knob turns, never as a click) */
     for (unsigned i = 0; i < BB_ROOM_LINES; i++) { if (r->len[i] < r->want[i]) r->len[i]++; else if (r->len[i] > r->want[i]) r->len[i]--; }
     for (unsigned n = 0; n < frames; n++) {
+#endif
         /* into the room: without the bottom (a kick's boom going round eight lines is mud) */
         r->low += 0.021f * (send[n] - r->low);                           /* about 150 Hz, at the full rate */
         float x = send[n] - r->low + 1e-18f;                             /* the smallest push: no denormals in a dying tail */

@@ -15,6 +15,14 @@ with tempfile.TemporaryDirectory() as t:
     for g in range(first - 1, last):
         lines[g * 28] = "-"; lines[g * 28 + 1:g * 28 + 28] = ["." * 64] * 27
     p.write_text("\n".join(lines) + "\n")
+    # A hidden slot should have neither an assigned fill nor a learned style.
+    links = t / "data/factory-fill-links.txt"
+    kept = []
+    for line in links.read_text().splitlines():
+        slot = line.split()[0]
+        if slot == "ENDINGS" or not first <= int(slot) <= last:
+            kept.append(line)
+    links.write_text("\n".join(kept) + "\n")
     subprocess.run([sys.executable, str(t / "tools/gen_factory.py")], check=True, stdout=subprocess.DEVNULL)
     r = subprocess.run([sys.executable, str(t / "tools/gen/gen_tables.py"), str(t / "core/bb_gen.inc")], capture_output=True, text=True); print(r.stderr[-1500:]) if r.returncode else None; r.check_returncode()
     for f in ("bb_factory.inc", "bb_gen.inc"): shutil.copy(t / "core" / f, out / f)

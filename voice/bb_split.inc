@@ -295,6 +295,16 @@ static void bass_piece_mix(const bb_inst *m,float *l,float *r,float *ds,float *s
     }
 }
 #endif
+/* Each worker writes only its own six buffers. During recording, 4 and 5
+ * hold the post-phaser mono send and dry stem instead of delay and spring. */
+static void fm_slot(bb_pads *p, unsigned v, float b[6][BB_PADS_BLOCK], unsigned n, int fx)
+{
+    for (unsigned i = 0; i < n; i++) b[0][i] = b[1][i] = b[2][i] = b[3][i] = b[4][i] = b[5][i] = 0.0f;
+    const int tap = STEM_AT(v) != 0;
+    fm6_render_mix(p, v, b[0], b[1], fx ? b[2] : 0, fx ? b[3] : 0, fx || tap ? b[4] : 0,
+                   fx && !tap ? b[5] : 0, n, tap ? b[5] : 0, tap);
+}
+
 static void fm_lanes(uint32_t unused);
 void (*const bb_split_fm_job)(uint32_t) = fm_lanes;
 void (*bb_split_fm_measured)(uint32_t others, uint32_t t0, uint32_t t1, unsigned own, unsigned slots, unsigned sounding);
@@ -302,10 +312,7 @@ static void fm_lanes(uint32_t unused)
 {
     (void)unused;
     for (unsigned k = 0; k < fm_job.slots; k++) {
-        float (*b)[BB_PADS_BLOCK] = fm_job.buf[k];
-        for (unsigned i = 0; i < fm_job.n; i++) b[0][i] = b[1][i] = b[2][i] = b[3][i] = b[4][i] = b[5][i] = 0.0f;
-        if (fm_job.fx) fm6_render_mix(fm_job.p, fm_job.lane[k], b[0], b[1], b[2], b[3], b[4], b[5], fm_job.n);
-        else fm6_render_mix(fm_job.p, fm_job.lane[k], b[0], b[1], 0, 0, 0, 0, fm_job.n);
+        fm_slot(fm_job.p, fm_job.lane[k], fm_job.buf[k], fm_job.n, fm_job.fx);
     }
 #if BB1 && defined(BB_BASS_CORE1)
     if(bass_job.pending){
@@ -364,10 +371,7 @@ static void fm_piece(bb_pads *p BASS_JOB_ARG(const bb_inst *m), unsigned n, int 
     others(p, dl, dr, bus, n);
     uint32_t others_at = clock ? clock() : 0u;
     for (unsigned k = 0; k < own; k++) {           /* core 0's share, while core 1 renders its own */
-        float (*b)[BB_PADS_BLOCK] = fm_own.buf[k];
-        for (unsigned i = 0; i < n; i++) b[0][i] = b[1][i] = b[2][i] = b[3][i] = b[4][i] = b[5][i] = 0.0f;
-        if (fx) fm6_render_mix(p, fm_own.lane[k], b[0], b[1], b[2], b[3], b[4], b[5], n);
-        else fm6_render_mix(p, fm_own.lane[k], b[0], b[1], 0, 0, 0, 0, n);
+        fm_slot(p, fm_own.lane[k], fm_own.buf[k], n, fx);
     }
     if (handed) {
         uint32_t waiting_at = clock ? clock() : 0u;
@@ -395,7 +399,18 @@ static void fm_piece(bb_pads *p BASS_JOB_ARG(const bb_inst *m), unsigned n, int 
         else if (o < own && fm_own.lane[o] == v) b = fm_own.buf[o++];
         if (b) {
             for (unsigned i = 0; i < n; i++) { dl[i] += b[0][i]; dr[i] += b[1][i]; }
-            STEMS_FM(v, b[0], b[1], n);
+#ifdef BB_STEMS
+            if (stem_at[v]) {
+                const bb_circuit_voice *cv = &p->circuit.voice[v];
+                for (unsigned i = 0; i < n; i++) stem_at[v][i] += b[5][i];
+                if (fx) for (unsigned i = 0; i < n; i++) {
+                    bus->phase_l[i] += b[2][i]; bus->phase_r[i] += b[3][i];
+                    bus->delay[i] += b[4][i] * cv->fx_delay;
+                    bus->spring[i] += b[4][i] * cv->fx_spring;
+                }
+                continue;
+            }
+#endif
             if (fx) for (unsigned i = 0; i < n; i++) { bus->phase_l[i] += b[2][i]; bus->phase_r[i] += b[3][i]; bus->delay[i] += b[4][i]; bus->spring[i] += b[5][i]; }
         } else if (fx) FM6_MIX(p, v, dl, dr, bus->phase_l, bus->phase_r, bus->delay, bus->spring, n);
         else FM6_MIX(p, v, dl, dr, 0, 0, 0, 0, n);
@@ -428,6 +443,7 @@ int bb_pads_render_fm1(bb_pads *p, const bb_inst *m, float *left, float *right, 
       back = 0.7f * lift * fm_powf((1.0f + 1.6f * punch) * (1.0f + 5.0f * drive * drive), 0.75f); }
     for (unsigned at = 0; at < frames; at += BB_PADS_BLOCK) {
         unsigned n = frames - at > BB_PADS_BLOCK ? BB_PADS_BLOCK : frames - at;
+        STEMS_PIECE(m, n);
         for (unsigned i = 0; i < n; i++) dl[i] = dr[i] = 0.0f;
         if (!p->fx) {
             fm_piece(p BASS_JOB_ARG(m), n, 0 BASS_JOB_ARG(lift), core, failed, circuit_stereo, dl, dr, 0);
@@ -456,6 +472,7 @@ int bb_pads_render_fm1(bb_pads *p, const bb_inst *m, float *left, float *right, 
 #endif
             }
         }
+        STEMS_NEXT(n);
         for (unsigned i = 0; i < n; i++) { left[at + i] += dl[i]; right[at + i] += dr[i]; }
     }
     p->clock += frames;

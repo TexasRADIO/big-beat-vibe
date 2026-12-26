@@ -31,6 +31,10 @@ typedef struct {
     /* phaser */
     float stage[2][BB_FX_STAGES], back[2], split[2], sweep_hz, sweep_depth, feedback;
     uint32_t sweep, phase_left;
+#ifdef BB_FX_FRAME_CLOCK
+    unsigned phase_pos;
+    float phase_a[2];
+#endif
 } bb_fx;
 
 void bb_fx_init(bb_fx *f, float sample_rate);

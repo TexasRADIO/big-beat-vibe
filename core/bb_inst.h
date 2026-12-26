@@ -24,6 +24,11 @@
 #include "bb_seq.h"
 #include "bb_euclid.h"
 
+/* Maximum live strikes queued before one audio turn. Keep the FM-1 layout. */
+#ifndef BB_AUDITIONS
+#define BB_AUDITIONS 6
+#endif
+
 enum { BB_PADS = BB_LANES, BB_KEYS = 27, BB_PARAMS = 4, BB_BARS = 4, BB_LOW_NOTE = 29,
        BB_TEMPO_MIN = 40, BB_TEMPO_MAX = 240, BB_NONE = 0xFF };
 enum { BB_PAGE_HOME, BB_PAGE_SEQ, BB_PAGE_ARP, BB_PAGE_ENV, BB_PAGE_LFO, BB_PAGE_EDIT, BB_PAGE_GLO, BB_PAGE_FX, BB_PAGES };
@@ -185,12 +190,12 @@ typedef struct {
     uint8_t due, midi, ext, ext_rebase, ext_discard; /* Start/Stop reset timing; Continue skips one interval but preserves rate */
     uint32_t tick, phase, ext_clocks, ext_frames, ext_phase_q8; /* external-clock period and phase use Q8 */
     bb_live live;
-    bb_hit audition[6]; uint8_t auditions;
-    uint8_t audition_velocity[6];                 /* beside audition[]: how hard each was struck, 1..127; 0 = a key, at the sound's own level */
-    uint8_t audition_midi[6];                     /* beside audition[]: not sent out as a MIDI note (it came in as one, or it is an editor's HEAR) */
+    bb_hit audition[BB_AUDITIONS]; uint8_t auditions;
+    uint8_t audition_velocity[BB_AUDITIONS];                 /* beside audition[]: how hard each was struck, 1..127; 0 = a key, at the sound's own level */
+    uint8_t audition_midi[BB_AUDITIONS];                     /* beside audition[]: not sent out as a MIDI note (it came in as one, or it is an editor's HEAR) */
     uint8_t played;                               /* how many of audition[] the last bb_inst_run handed out */
     uint8_t midi_notes_out;                       /* 1 (as it starts): hits are listed in out_note[] to be sent; 0: none are */
-    uint8_t out_note[BB_LANES * 2 + 6], out_velocity[BB_LANES * 2 + 6], out_notes;   /* the notes of the last bb_inst_run */
+    uint8_t out_note[BB_LANES * 2 + BB_AUDITIONS], out_velocity[BB_LANES * 2 + BB_AUDITIONS], out_notes;   /* the notes of the last bb_inst_run */
 #if BB1
     /* BB1 3.0: the bass line's generator on the panel. With the bass chosen (off SEQ and ARP), ALGO is the line's
      * shape and PRESETS the roll: each click another line; back at 0, the line that was there before the first. */
@@ -330,6 +335,8 @@ int bb_inst_hit_cents(const bb_inst *m, const bb_hit *h);      /* Build 155: wha
 unsigned bb_inst_pitch_snap(unsigned scale, unsigned base, unsigned value);
 unsigned bb_inst_hit_pitch(const bb_inst *m, const bb_hit *h);   /* the hit's PITCH as it is played: its own, in the scale if one is on */
 unsigned bb_inst_slide_pitch(const bb_inst *m, const bb_hit *h); /* where a sliding hit's pitch goes to, likewise */
+void bb_inst_heard(bb_inst *m);                               /* a hit played by hand that did not come through bb_inst_note (a panel that sounds its own) */
+int bb_inst_answer_ready(const bb_inst *m);                   /* 1 if a fill cued now would be an answer: on, a groove it can answer, and one to eight hits by hand this bar */
 void bb_inst_answer(bb_inst *m, unsigned on);                  /* Build 153: the answering fill, on or off */
 void bb_inst_fill_cue(bb_inst *m);                             /* Build 86: the groove's next fill at the next bar line */
 void bb_inst_fill_auto(bb_inst *m, unsigned every);            /* a fill every N bars (the last of each N); 0 off */
@@ -370,5 +377,5 @@ void bb_inst_ext_clock(bb_inst *m, uint32_t frames_since_last);
 /* Audio side: returns the frames to render before more hits are due and fills `out` with those that sound now.
  * out_note[] and out_velocity[] then hold out_notes notes to send for them, on MIDI channel 10: velocity 100, or
  * 127 for an accent. */
-unsigned bb_inst_run(bb_inst *m, unsigned frames, unsigned rate_hz, bb_hit out[BB_LANES * 2 + 6], unsigned *hits);
+unsigned bb_inst_run(bb_inst *m, unsigned frames, unsigned rate_hz, bb_hit out[BB_LANES * 2 + BB_AUDITIONS], unsigned *hits);
 #endif

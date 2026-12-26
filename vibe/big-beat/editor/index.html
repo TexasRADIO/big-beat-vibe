@@ -5,95 +5,301 @@
 <meta charset="utf-8">
 <title>The Big Beat</title>
 <style>
-  :root { --paper: #F2EFE6; --shade: #E2DDCF; --ink: #111; --grey: #8A8A86; --pink: #FF5FA2; --blue: #2D6BFF; --yellow: #FFD23F; --red: #E5322D; }
-  body { margin: 0; padding: 20px; background: var(--paper); color: var(--ink); font-family: var(--vibe-font, system-ui, sans-serif); }
-  h1 { font-size: 22px; font-style: italic; font-weight: 900; margin: 0 0 14px; letter-spacing: .5px; }
-  h2 { font-size: 12px; letter-spacing: 1px; color: var(--grey); margin: 18px 0 8px; }
-  .top { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
-  canvas { width: 360px; height: 240px; border-radius: 8px; background: #000; }
-  button { font: inherit; font-weight: 700; font-size: 12px; border: 0; border-radius: 6px; padding: 8px 12px; background: var(--shade); color: var(--ink); cursor: pointer; }
-  button.on { background: var(--ink); color: var(--paper); }
-  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  #patterns button { width: 38px; padding: 8px 0; } #patterns button.on { background: var(--blue); color: #fff; } #patterns button.cued { background: var(--yellow); }
-  #grid { display: grid; grid-template-columns: 92px repeat(16, 1fr); gap: 4px; max-width: 860px; }
-  #grid .name { font-size: 12px; font-weight: 700; color: var(--grey); align-self: center; cursor: pointer; white-space: nowrap; overflow: hidden; }
-  #grid .name.on { color: var(--ink); } #grid .name.muted { text-decoration: line-through; }
-  #grid .s { height: 24px; border-radius: 5px; background: #DDD8CA; cursor: pointer; } #grid .s.beat { background: #CFCABB; }
-  #grid .s.hit { background: var(--blue); } #grid .s.accent { background: var(--ink); } #grid .s.now { outline: 2px solid var(--red); }
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; max-width: 980px; }
-  .card { background: #fff8; border-radius: 8px; padding: 10px 12px; } .card h3 { font-size: 11px; letter-spacing: 1px; margin: 0 0 8px; }
-  .card label { display: grid; grid-template-columns: 84px 1fr 30px; gap: 6px; font-size: 11px; align-items: center; margin: 3px 0; }
-  .card.sound h3 { color: var(--pink); } .card.fx h3 { color: #B8860B; } .card.mix h3 { color: var(--blue); }
-  input[type=range] { accent-color: var(--ink); width: 100%; }
+  /* One hand with the display: black ground, white ink, pink, blue, yellow and red; light lettering, a capital then small letters */
+  :root { --paper: #000; --shade: #1C1C1C; --line: #2A2A2A; --ink: #fff; --grey: #8C8C8C; --faint: #4A4A4A; --pink: #D1438E; --blue: #0362B1; --sky: #2A8FE6; --yellow: #FFE800; --red: #DC4131; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 32px 48px; background: var(--paper); color: var(--ink); font-family:BeatAvenir,Avenir; font-weight: 700; -webkit-font-smoothing: antialiased; }
+  .page { max-width: 1080px; margin: 0 auto; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin: 0 0 22px; }
+  .title { display: block; width: 104px; height: auto; }
+  .transport { display: flex; align-items: center; gap: 18px; }
+  #bar { font-size: 15px; color: var(--grey); min-width: 74px; text-align: center; }
+  h2 { font-size: 22px; font-weight: 300; letter-spacing: 0; color: var(--ink); margin: 34px 0 12px; display: flex; justify-content: space-between; align-items: baseline; }
+  h2 small, h2 span { font-size: 13px; color: var(--grey); font-weight: 300; }
+  .top { display: grid; grid-template-columns: minmax(0, 480px) minmax(0, 1fr); gap: 36px; align-items: start; }
+  canvas { width: 100%; max-width: 480px; height: auto; aspect-ratio: 3 / 2; background: #000; outline: 1px solid var(--line); display: block; }
+  button { font: inherit; font-size: 14px; border: 0; border-radius: 0; padding: 8px 14px; background: transparent; color: var(--grey); cursor: pointer; }
+  button:hover { color: var(--ink); }
+  button:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
+  /* a word and the line it stands on: nothing is a slab */
+  #play { color: var(--ink); min-width: 76px; font-weight: 400; padding: 8px 2px 6px; border-bottom: 2px solid var(--faint); } #play.on { border-bottom-color: var(--ink); }
+  .bank h2 { margin-top: 0; }
+  #patterns { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  #patterns button { position: relative; padding: 13px 0 9px; background: transparent; color: var(--grey); border-bottom: 2px solid var(--line); }
+  #patterns button.new { color: var(--faint); border-bottom-width: 1px; padding-bottom: 10px; }
+  #patterns button.new::after { content: '+'; position: absolute; top: 1px; right: 4px; font-size: 11px; color: var(--faint); }
+  /* playing is white, waiting is blue; yellow is the effects' alone */
+  #patterns button.on { color: var(--ink); border-bottom-color: var(--ink); font-weight: 400; } #patterns button.cued { color: var(--sky); border-bottom-color: var(--sky); }
+  .hint { font-size: 13px; line-height: 1.5; color: var(--grey); margin: 12px 0 0; }
+  #grid { display: grid; grid-template-columns: 112px repeat(16, 1fr); gap: 5px 4px; }
+  #grid button { padding: 0; min-width: 0; }
+  #grid button:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
+  #grid .name { text-align: left; background: transparent; min-height: 26px; font-size: 14px; color: var(--grey); align-self: center; cursor: pointer; white-space: nowrap; overflow: hidden; }
+  #grid .name.on { color: var(--ink); } #grid .name.muted { color: var(--faint); text-decoration: line-through; }
+  /* a step is a line and a bar standing on it, as tall as the hit is hard */
+  #grid .s { height: 26px; border-radius: 0; background: transparent; border-bottom: 1px solid var(--line); cursor: pointer; position: relative; } #grid .s.beat { border-bottom-color: var(--faint); }
+  #grid .s.hit, #grid .s.accent { background: linear-gradient(var(--sky), var(--sky)) center bottom / 56% 72% no-repeat; border-bottom-color: var(--grey); } #grid .s.accent { background-image: linear-gradient(var(--ink), var(--ink)); background-size: 56% 100%; }
+  #grid .s.now { box-shadow: 0 3px 0 var(--ink); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 8px 28px; }
+  .card { border-top: 1px solid var(--line); padding: 12px 0 14px; } .card h3 { font-size: 14px; font-weight: 400; letter-spacing: 0; margin: 0 0 10px; }
+  .card label { display: grid; grid-template-columns: 92px 1fr 30px; gap: 8px; font-size: 13px; align-items: center; margin: 5px 0; color: var(--grey); }
+  .card label span:last-child { color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; }
+  .card select { grid-column: 2 / -1; min-width: 0; font: inherit; font-size: 13px; padding: 5px 0; background: #000; color: var(--ink); border: 0; border-bottom: 1px solid var(--faint); border-radius: 0; }
+  .card label.toggle { cursor: pointer; min-height: 28px; }
+  .toggle { --hue: var(--red); }
+  .toggle input { -webkit-appearance: none; appearance: none; justify-self: end; width: 22px; height: 3px; margin: 0; background: var(--faint); cursor: pointer; } .toggle input:checked { background: var(--red); }
+  .toggle input:checked + span { color: var(--ink); border-bottom: 2px solid var(--hue, var(--ink)); }
+  .card.mix label span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .card.sound { --hue: var(--pink); } .card.fx { --hue: var(--yellow); } .card.mix { --hue: var(--sky); }
+  .card h3 { color: var(--hue, var(--ink)); }
+  /* a value is a line and a mark on it, in the colour of what it belongs to */
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; margin: 0; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--faint); border-radius: 1px; }
+  input[type=range]::-moz-range-track { height: 2px; background: var(--faint); border-radius: 1px; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 14px; margin-top: -6px; border-radius: 0; background: var(--hue, var(--ink)); border: 0; }
+  input[type=range]::-moz-range-thumb { width: 3px; height: 14px; border-radius: 0; background: var(--hue, var(--ink)); border: 0; }
+  input[type=range]:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
+  @media (min-width: 580px) { #grid .s.beat:not([data-step="1"]) { margin-left: 5px; } }
+  @media (max-width: 860px) { .top { grid-template-columns: 1fr; gap: 20px; } }
+  @media (max-width: 700px) {
+    body { padding: 14px; }
+    #grid { grid-template-columns: 88px repeat(16, minmax(0, 1fr)); column-gap: 3px; }
+    #grid .s.beat:not([data-step="1"]) { margin-left: 2px; }
+    #grid .name { font-size: 12px; }
+  }
+  @media (max-width: 579px) {
+    header { align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .title { width: 72px; }
+    .transport { flex: 1 1 280px; display: grid; grid-template-columns: 1fr 74px 1fr 1fr; gap: 4px; align-items: center; }
+    .transport button { padding: 10px 0; min-height: 44px; white-space: nowrap; }
+    #play { min-width: 0; }
+    h2 { flex-wrap: wrap; gap: 4px 12px; }
+    #grid .s.beat:not([data-step="1"]) { margin-left: 0; }
+    #grid { grid-template-columns: 76px repeat(8, 1fr); gap: 3px; }
+    #grid .name { grid-row: span 2; align-self: stretch; display: flex; align-items: center; font-size: 12px; }
+    #grid .s { height: 28px; }
+    #grid .name, #grid .s[data-half="1"] { margin-top: 6px; }
+    #grid .s::before { content: attr(data-step); display: block; text-align: center; font-size: 10px; line-height: 28px; color: #777; }
+    #grid .s.hit::before, #grid .s.accent::before { color: #000; }
+    input[type=range] { min-width: 0; }
+  }
+@font-face{font-family:BeatAvenir;src:local("Avenir-Heavy"),local("Avenir Heavy"),local("Avenir Bold");font-weight:700}
+html,body,body *,body *::before,body *::after{font-family:BeatAvenir,Avenir!important;font-weight:700!important;font-synthesis:none}
 </style>
 </head>
 <body>
-<h1>THE BIG BEAT</h1>
+<div class="page">
+<header>
+  <img class="title" alt="The Big Beat" width="240" height="211" src="data:image/png;base64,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">
+  <div class="transport"><button id="barDown" aria-label="Bar before">Bar −</button><span id="bar">Bar 1</span><button id="barUp" aria-label="Bar after">Bar +</button><button id="play">Play</button></div>
+</header>
 <div class="top">
   <canvas id="screen" width="480" height="320"></canvas>
-  <div>
-    <div class="row"><button id="play">PLAY</button><button id="barDown">BAR −</button><span id="bar" style="font-weight:700;font-size:12px">BAR 1</span><button id="barUp">BAR +</button></div>
-    <h2>PATTERNS</h2><div class="row" id="patterns" style="max-width:360px"></div>
+  <div class="bank">
+    <h2>Patterns <span id="patternStatus" role="status"></span></h2>
+    <div id="patterns" role="group" aria-label="Patterns"></div>
+    <p class="hint">A slot marked + is empty: choose it to copy the pattern playing there.<br>Choose the pattern playing to cancel a change.</p>
   </div>
 </div>
-<h2>STEPS: click on, again accent, again off. Click a name to choose and hear the sound.</h2>
-<div id="grid"></div>
-<h2>THE CHOSEN SOUND</h2><div class="cards" id="sound"></div>
-<h2>THE KIT</h2><div class="cards" id="kit"></div>
-<h2>MIX</h2><div class="cards" id="mix"></div>
+<h2>Steps <small>A name plays the drum. A step goes from hit to accent to off.</small></h2>
+<div id="grid" role="group" aria-label="Drum steps"></div>
+<h2>The chosen sound</h2><div class="cards" id="sound"></div>
+<h2>The kit</h2><div class="cards" id="kit"></div>
+<h2>Mix</h2><div class="cards" id="mix"></div>
+</div>
 <script src="vibe-editor.js"></script>
 <script>
 (async () => {
   await vibe.ready;
   const $ = (id) => document.getElementById(id), el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const SOUNDS = 11; let state = null;
+  const SOUNDS = 11; let state = null, address = null;
+  /* a capital then small letters, as on the display; names of letters (FX, LFO) stay as they are */
+  const nice = (t) => t.replace(/[A-Za-z]+/g, (w) => /^(FX|LFO|DIN|BPM|CV|EQ)$/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1).toLowerCase());
   vibe.onFrame((fb) => vibe.paint($('screen'), fb));
   $('play').onclick = () => vibe.send([3]); $('barDown').onclick = () => vibe.send([5, 0]); $('barUp').onclick = () => vibe.send([5, 1]);
   const patterns = [], names = [], cells = [];
   for (let p = 0; p < 16; p++) { const b = el('button', '', String(p + 1)); b.onclick = () => vibe.send([2, p]); $('patterns').append(b); patterns.push(b); }
+  // One Tab stop for the whole instrument. Follow time across the wrap at step 9.
+  let cursor;
+  function gridButton(s, i, cls) {
+    const b = el('button', cls);
+    b.tabIndex = cursor ? -1 : 0;
+    if (!cursor) cursor = b;
+    b.onfocus = () => { cursor.tabIndex = -1; cursor = b; b.tabIndex = 0; };
+    b.onkeydown = e => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      let row = s, step = i;
+      switch (e.key) {
+        case 'ArrowUp': row--; break;
+        case 'ArrowDown': row++; break;
+        case 'ArrowLeft': step--; break;
+        case 'ArrowRight': step++; break;
+        case 'Home': step = 0; break;
+        case 'End': step = 15; break;
+        case ' ': case 'Enter':
+          e.preventDefault();
+          if (!e.repeat) b.click();
+          return;
+        default: return;
+      }
+      e.preventDefault();
+      if (row >= 0 && row < SOUNDS && step >= -1 && step < 16)
+        (step < 0 ? names[row] : cells[row][step]).focus();
+    };
+    return b;
+  }
   for (let s = 0; s < SOUNDS; s++) {
-    const n = el('div', 'name', ''); n.onclick = () => vibe.send([4, s]); $('grid').append(n); names.push(n); cells.push([]);
-    for (let i = 0; i < 16; i++) { const c = el('div', 's' + (i % 4 ? '' : ' beat')); c.onclick = () => vibe.send([1, s, i]); $('grid').append(c); cells[s].push(c); }
+    const n = gridButton(s, -1, 'name'); n.onclick = () => vibe.send([4, s]); $('grid').append(n); names.push(n); cells.push([]);
+    for (let i = 0; i < 16; i++) {
+      const c = gridButton(s, i, 's' + (i % 4 ? '' : ' beat'));
+      c.dataset.step = i + 1;
+      c.dataset.half = i < 8 ? 1 : 2;
+      // Use the pattern and bar the player pressed, even if a newer
+      // snapshot arrives between pointer down and click.
+      let pressed;
+      c.onpointerdown = () => { pressed = address; };
+      c.onpointercancel = () => { pressed = null; };
+      c.onclick = (e) => {
+        const target = e.detail ? pressed : address;
+        pressed = null;
+        if (target && target === address)
+          vibe.send([1, s, i, target.pattern, target.bar]);
+      };
+      $('grid').append(c); cells[s].push(c);
+    }
   }
   /* what the firmware tells: 1, pattern, cued, bar, bars, running, sound, step, used lo, used hi, then for each sound 8 letters, mute, 16 steps */
+  const mixLabels = Array.from({length: SOUNDS}, () => []);
+  const decoder = new TextDecoder(), last = new Uint8Array(10 + SOUNDS * 25);
   vibe.onData((b) => {
     if (b[0] !== 1 || b.length < 10 + SOUNDS * 25) return;
-    const was = state && state.sound; state = { pattern: b[1], cued: b[2], bar: b[3], bars: b[4], running: b[5], sound: b[6], step: b[7], used: b[8] | b[9] << 8 };
-    $('play').className = state.running ? 'on' : ''; $('play').textContent = state.running ? 'STOP' : 'PLAY'; $('bar').textContent = 'BAR ' + (state.bar + 1) + ' / ' + state.bars;
-    patterns.forEach((p, i) => p.className = i === state.pattern ? 'on' : state.cued === i + 1 ? 'cued' : '');
+    const prev = state; state = { pattern: b[1], cued: b[2], bar: b[3], bars: b[4], running: b[5], sound: b[6], step: b[7], used: b[8] | b[9] << 8 };
+    if (!address || address.pattern !== state.pattern || address.bar !== state.bar)
+      address = {pattern: state.pattern, bar: state.bar};
+    if (!prev || prev.running !== state.running) {
+      $('play').className = state.running ? 'on' : '';
+      $('play').textContent = state.running ? 'Stop' : 'Play';
+    }
+    if (!prev || prev.bar !== state.bar || prev.bars !== state.bars)
+      $('bar').textContent = 'Bar ' + (state.bar + 1) + ' / ' + state.bars;
+    if (!prev || prev.pattern !== state.pattern || prev.used !== state.used || prev.cued !== state.cued) {
+      const current = state.pattern + 1;
+      const next = state.cued === current ? 0 : state.cued;
+      $('patternStatus').textContent = 'Now ' + current + (next ? ' · next ' + next : '');
+      patterns.forEach((p, i) => {
+        const fresh = !(state.used & (1 << i)), active = i === state.pattern, queued = next === i + 1;
+        p.classList.toggle('new', fresh);
+        p.classList.toggle('on', active);
+        p.classList.toggle('cued', queued);
+        p.setAttribute('aria-pressed', String(active));
+        const action = active ? (next ? 'Cancel queued change' : 'Current') :
+          queued ? 'Queued' : fresh ? 'Copy pattern ' + current + ' here' : 'Recall';
+        p.title = 'Pattern ' + (i + 1) + ' · ' + action;
+        p.setAttribute('aria-label', p.title);
+      });
+    }
     for (let s = 0; s < SOUNDS; s++) {
       const at = 10 + s * 25;
-      names[s].textContent = new TextDecoder().decode(b.subarray(at, at + 8)).replace(/\0+$/, '');
-      names[s].className = 'name' + (s === state.sound ? ' on' : '') + (b[at + 8] ? ' muted' : '');
-      for (let i = 0; i < 16; i++) { const f = b[at + 9 + i]; cells[s][i].className = 's' + (i % 4 ? '' : ' beat') + (f & 2 ? ' accent' : f & 1 ? ' hit' : '') + (state.step === i ? ' now' : ''); }
+      let renamed = !prev;
+      for (let k = at; k < at + 8; k++) if (last[k] !== b[k]) renamed = true;
+      if (renamed) {
+        names[s].textContent = nice(decoder.decode(b.subarray(at, at + 8)).replace(/\0+$/, ''));
+        for (const label of mixLabels[s]) label.textContent = (s + 1) + ' ' + names[s].textContent;
+      }
+      if (!prev || (prev.sound === s) !== (state.sound === s) || last[at + 8] !== b[at + 8]) {
+        names[s].className = 'name' + (s === state.sound ? ' on' : '') + (b[at + 8] ? ' muted' : '');
+        names[s].setAttribute('aria-pressed', String(s === state.sound));
+      }
+      for (let i = 0; i < 16; i++) {
+        const f = b[at + 9 + i], c = cells[s][i];
+        if (renamed || last[at + 9 + i] !== f) {
+          const mode = f & 2 ? 'accent' : f & 1 ? 'hit' : 'off';
+          c.classList.toggle('accent', mode === 'accent');
+          c.classList.toggle('hit', mode === 'hit');
+          c.setAttribute('aria-label', (s + 1) + ' ' + names[s].textContent + ', step ' + (i + 1) + ', ' + mode);
+        }
+        if (!prev || (prev.step === i) !== (state.step === i)) c.classList.toggle('now', state.step === i);
+      }
     }
-    if (was !== state.sound) cards();
+    last.set(b.subarray(0, last.length));
+    if (!prev || prev.sound !== state.sound) soundCards();
   });
   /* the parameters, as cards by group: the chosen sound's, the kit's and the effects', the mixer */
-  const sliders = [];
+  const controls = [];
   function card(into, cls, title, list) {
-    const c = el('div', 'card ' + cls); c.append(el('h3', '', title));
+    const c = el('div', 'card ' + cls); c.append(el('h3', '', nice(title)));
     for (const p of list) {
-      const l = el('label'), r = el('input'), v = el('span', '', '');
-      r.type = 'range'; r.min = p.min; r.max = p.max; r.step = p.max - p.min <= 1 ? (p.steps ? 1 : 0.01) : 1; r.value = vibe.values[p.i];
-      r.oninput = () => vibe.set(p.i, Number(r.value));
-      l.append(el('span', '', p.name.replace(/^\d+ /, '')), r, v); c.append(l); sliders.push({ p, r, v });
+      const toggle = p.steps === 2 && p.min === 0 && p.max === 1;
+      const choices = !toggle && p.choices && p.choices.length;
+      const l = el('label', toggle ? 'toggle' : ''), r = el(choices ? 'select' : 'input'), v = el('span');
+      if (toggle) r.type = 'checkbox';
+      else if (choices) p.choices.forEach((name, i) => r.add(new Option(name, p.min + i)));
+      else {
+        r.type = 'range'; r.min = p.min; r.max = p.max;
+        r.step = p.max - p.min <= 1 ? 0.01 : 1;
+      }
+      r.oninput = () => {
+        const value = toggle ? Number(r.checked) : Number(r.value);
+        vibe.set(p.i, value);
+        if (!choices) v.textContent = display(p, value);
+      };
+      const label = el('span', '', p.name.replace(/^\d+ /, ''));
+      const mix = /^mix_(\d+)_(level|mute)$/.exec(p.id);
+      if (mix) {
+        mixLabels[+mix[1] - 1].push(label);
+        label.textContent = mix[1] + ' ' + names[+mix[1] - 1].textContent;
+        r.setAttribute('aria-label', p.name);
+      }
+      l.append(label, r);
+      if (!choices) l.append(v);
+      c.append(l); controls.push({ p, r, v, toggle, choices });
     }
     into.append(c);
   }
-  function cards() {
-    sliders.length = 0; for (const id of ['sound', 'kit', 'mix']) $(id).textContent = '';
-    const groups = new Map(); for (const p of vibe.params) { if (!groups.has(p.group)) groups.set(p.group, []); groups.get(p.group).push(p); }
+  /* A selection can arrive from the panel while the pointer is dragging a shared fader. */
+  const groups = new Map();
+  for (const p of vibe.params) {
+    if (p.id === "space_jobs") continue; // retain host parameter order for existing projects
+    if (!groups.has(p.group)) groups.set(p.group, []);
+    groups.get(p.group).push(p);
+  }
+  for (const [g, list] of groups) {
+    if (/^\d+ /.test(g)) continue;
+    if (g.startsWith('MIX')) card($('mix'), 'mix', g, list.filter(p => p.id !== 'mix_select'));
+    else card($('kit'), g.startsWith('FX') || g === 'SPACE' ? 'fx' : 'sound', g, list);
+  }
+  const shared = controls.length;
+  function soundCards() {
+    controls.length = shared;
+    $('sound').replaceChildren();
     const chosen = String((state ? state.sound : 0) + 1) + ' ';
-    for (const [g, list] of groups) {
-      if (/^\d+ /.test(g)) { if (g.startsWith(chosen)) card($('sound'), 'sound', g, list); }
-      else if (g.startsWith('MIX')) card($('mix'), 'mix', g, list.filter((p) => p.id !== 'mix_select'));
-      else card($('kit'), g.startsWith('FX') ? 'fx' : 'sound', g, list);
-    }
+    for (const [g, list] of groups)
+      if (g.startsWith(chosen)) card($('sound'), 'sound', g, list);
     show(vibe.values);
   }
-  function show(values) { for (const s of sliders) { if (document.activeElement !== s.r) s.r.value = values[s.p.i]; s.v.textContent = s.p.max <= 1 ? (values[s.p.i] >= 0.995 && s.p.steps ? 'ON' : s.p.steps ? 'OFF' : Math.round(values[s.p.i] * 100)) : Math.round(values[s.p.i]); } }
-  cards(); vibe.onValues(show); vibe.send([0]);
+  function display(p, value) {
+    if (p.max > 1) return Math.round(value);
+    if (p.steps) return value >= 0.5 ? 'ON' : 'OFF';
+    return Math.round(value * 100);
+  }
+  function show(values) {
+    for (const {p, r, v, toggle, choices} of controls) {
+      if (r.matches(':active')) continue;
+      if (choices) { r.value = Math.round(values[p.i]); continue; }
+      if (toggle) r.checked = values[p.i] >= 0.5;
+      else r.value = values[p.i];
+      const shown = String(display(p, values[p.i]));
+      if (v.textContent !== shown) v.textContent = shown;
+    }
+  }
+  // A final automation update can arrive while a fader is active.
+  // Re-read the host after release, even if no more updates arrive.
+  function settleControl(e) {
+    if (e.target.matches('input,select')) requestAnimationFrame(() => show(vibe.values));
+  }
+  document.addEventListener('pointerup', settleControl, true);
+  document.addEventListener('pointercancel', settleControl, true);
+  soundCards(); vibe.onValues(show); vibe.send([0]);
 })();
 </script>
 </body>

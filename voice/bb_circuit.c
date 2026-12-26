@@ -250,7 +250,7 @@ _Static_assert(BB_CIRCUIT_PIECE == 64, "render workspace must match the piece si
  * 5 December). Not inlined, so the restrict holds whatever the compiler. The same arithmetic in the same order. */
 static __attribute__((noinline)) void render_voice(const bb_circuit *restrict c, bb_circuit_voice *restrict v,
     const float *restrict wa, float *restrict acc, float *restrict acc_l, float *restrict acc_r, float *restrict delay,
-    float *restrict spring, float *restrict phase_l, float *restrict phase_r, unsigned piece)
+    float *restrict spring, float *restrict phase_l, float *restrict phase_r, unsigned piece, float *restrict stem)
 {
     const bb_circuit_patch *const p = v->patch;
     const int excited = p->excite > 0;            /* Build 107's exciter: only the BODY patches */
@@ -363,6 +363,11 @@ static __attribute__((noinline)) void render_voice(const bb_circuit *restrict c,
         float voiced = shaped * v->level * v->mod_gain;
         if (v->rise < 1.0f) { voiced *= v->rise; v->rise += v->rise_step; }
         if (v->gate < 1.0f) { voiced *= v->gate; v->gate *= v->gate_k; if (v->gate < 1e-4f) alive = 0; }
+#ifdef BB_STEMS
+        if (stem) stem[i] += (voiced * v->pan_l + voiced * v->pan_r) * 0.70710678f;
+#else
+        (void)stem;
+#endif
         if (v->dist_mix > 0) {
             float x = voiced * c->dist_gain; x += c->dist_lop * x * x;               /* lopsided: the octave comes up with the odd harmonics */
             x = x > 3.0f ? 3.0f : x < -3.0f ? -3.0f : x;
@@ -417,20 +422,11 @@ static void render(bb_circuit *c, float *out, float *left, float *right, const b
             bb_circuit_voice *v = &c->voice[live[l]];
             float *const d = bus ? bus->delay + at : 0, *const sp = bus ? bus->spring + at : 0;
             float *const pl = bus ? bus->phase_l + at : 0, *const pr = bus ? bus->phase_r + at : 0;
+            float *stem = 0;
 #ifdef BB_STEMS
-            if (!bb_circuit_stem[live[l]])   /* nothing taken (the recording is off, or past the block): straight in */
-                render_voice(c, v, c->render_white_at, c->render_acc, c->render_acc_l, c->render_acc_r, d, sp, pl, pr, piece);
-            else {   /* the voice alone first, then added: 0 + x is x, so the sum is what it was */
-                static float tl[BB_CIRCUIT_PIECE], tr[BB_CIRCUIT_PIECE];   /* not on the interrupt stack; one core renders these */
-                float *stem = bb_circuit_stem[live[l]];
-                for (unsigned i = 0; i < piece; i++) tl[i] = tr[i] = 0;
-                render_voice(c, v, c->render_white_at, c->render_acc, tl, tr, d, sp, pl, pr, piece);
-                for (unsigned i = 0; i < piece; i++) { c->render_acc_l[i] += tl[i]; c->render_acc_r[i] += tr[i]; }
-                if (stem) for (unsigned i = 0; i < piece; i++) stem[at + i] += (tl[i] + tr[i]) * 0.70710678f;
-            }
-#else
-            render_voice(c, v, c->render_white_at, c->render_acc, c->render_acc_l, c->render_acc_r, d, sp, pl, pr, piece);
+            if (bb_circuit_stem[live[l]]) stem = bb_circuit_stem[live[l]] + at;
 #endif
+            render_voice(c, v, c->render_white_at, c->render_acc, c->render_acc_l, c->render_acc_r, d, sp, pl, pr, piece, stem);
         }
         if (out) for (unsigned i = 0; i < piece; i++) out[at + i] += c->render_acc[i];
         if (left) for (unsigned i = 0; i < piece; i++) { left[at + i] += c->render_acc_l[i]; right[at + i] += c->render_acc_r[i]; }

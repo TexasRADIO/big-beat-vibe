@@ -1595,6 +1595,13 @@ static void fill_bar_line(bb_inst *m)
         if (__builtin_popcount(m->heard_last) >= 9) return;               /* a busy bar: stay out of the way */
         unsigned r = (m->heard_last | (unsigned)m->heard_last >> 8) & 0xFFu, on = (r << 8) & ~(unsigned)m->heard_last;
         if (!on) on = ~(unsigned)m->heard_last & 0xAA00u;                 /* the same in both halves: the off sixteenths left free */
+        if (m->answer == 2u) {                                            /* with room: never on a step the bass drum or the snare already has in this bar */
+            unsigned occ = 0, base = (pos(m) / BB_STEP_TICKS) % loop_len(m) / 16u * 16u, sn = made_snare(m);
+            for (unsigned st = 8; st < 16u && base + st < BB_STEPS; st++)
+                if ((m->pattern.lane[36 - BB_LOW_NOTE].step[base + st].flags | m->pattern.lane[sn].step[base + st].flags) & BB_STEP_ON) occ |= 1u << st;
+            if (!(on & ~occ)) on = ~(unsigned)m->heard_last & 0xAA00u;    /* nothing left of the echo: the off sixteenths */
+            on &= ~occ;
+        }
         if (on) {
             m->answer_on = (uint16_t)on; m->fill_now = (uint16_t)(MADE_FILL + MADE_ANSWER); m->fill_from = m->tick; m->fill_snare = (uint8_t)made_snare(m);
             return;
@@ -1639,7 +1646,17 @@ static unsigned fill_tick(bb_inst *m, bb_hit *out)
     return k;
 }
 void bb_inst_fill_cue(bb_inst *m) { m->fill_cue = 1; }
-void bb_inst_answer(bb_inst *m, unsigned on) { m->answer = (uint8_t)(on != 0); }
+void bb_inst_answer(bb_inst *m, unsigned on) { m->answer = (uint8_t)(on > 2u ? 1u : on); }   /* 2: with room (the VIBE's) */
+void bb_inst_heard(bb_inst *m)
+{
+    if (!m->running) return;
+    uint32_t at = (m->tick + BB_STEP_TICKS / 2u) / BB_STEP_TICKS; heard_roll(m, at / 16u); m->heard_now |= (uint16_t)(1u << at % 16u);
+}
+int bb_inst_answer_ready(const bb_inst *m)
+{
+    unsigned n = (unsigned)__builtin_popcount(m->heard_now);
+    return m->running && m->answer && made_fills(m) == 1 && m->heard_bar == m->tick / (16u * BB_STEP_TICKS) && n >= 1u && n < 9u;
+}
 void bb_inst_fill_auto(bb_inst *m, unsigned every) { m->fill_every = (uint8_t)(every > 64u ? 64u : every); }
 /* Build 128: the set's patterns. The one being played is m->pattern; the next stands ready in the bank's spare pattern
  * and the two are traded at a bar line, here in the audio interrupt (10 KB moved: no unpacking, no bank). What was
@@ -1763,7 +1780,7 @@ unsigned bb_inst_pattern_used(const bb_inst *m)
     return used;
 }
 
-unsigned bb_inst_run(bb_inst *m, unsigned frames, unsigned rate_hz, bb_hit out[BB_LANES * 2 + 6], unsigned *hits)
+unsigned bb_inst_run(bb_inst *m, unsigned frames, unsigned rate_hz, bb_hit out[BB_LANES * 2 + BB_AUDITIONS], unsigned *hits)
 {
     unsigned n = 0;
     m->out_notes = 0;
